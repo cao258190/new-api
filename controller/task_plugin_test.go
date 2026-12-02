@@ -1684,7 +1684,7 @@ func TestUploadTaskPluginRejectsMetaViolatingV1Schema(t *testing.T) {
 		{
 			name:          "unsupported fetch mode",
 			meta:          `{apiVersion: 1, key: "bad-plugin", name: "Bad", version: "1.0.0", author: {name: "Test"}, models: ["doc-1"], fetchMode: "sometimes"}`,
-			expectedError: "plugin meta fetchMode must be per_task or batch",
+			expectedError: "plugin meta fetchMode must be per_task, batch or none",
 		},
 		{
 			name:          "empty model list",

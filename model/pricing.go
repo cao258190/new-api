@@ -254,8 +254,7 @@ func updatePricing() {
 
 	modelGroupsMap := make(map[string]*types.Set[string])
 	pluginGeneration := jsplugin.DefaultRegistry.Generation()
-	// Models an ordinary channel serves: neither a task plugin channel nor a
-	// legacy channel type that one of the model's plugins claims.
+	// An image task plugin can share a legacy channel with its ordinary relay.
 	ordinaryChannelModels := make(map[string]bool)
 
 	for _, ability := range enableAbilities {
@@ -269,7 +268,7 @@ func updatePricing() {
 			continue
 		}
 		claimed := slices.ContainsFunc(pluginGeneration.PluginsByModel(ability.Model), func(plugin *jsplugin.LoadedPlugin) bool {
-			return slices.Contains(plugin.Meta.ChannelTypes, ability.ChannelType)
+			return !pluginUsesOnlyImageTasks(plugin) && slices.Contains(plugin.Meta.ChannelTypes, ability.ChannelType)
 		})
 		if !claimed {
 			ordinaryChannelModels[ability.Model] = true
