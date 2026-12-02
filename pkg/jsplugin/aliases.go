@@ -123,6 +123,7 @@ const (
 	MaxMetaBaseURLLength     = pluginkit.MaxMetaBaseURLLength
 	MaxRejectedBodyBytes     = pluginkit.MaxRejectedBodyBytes
 	ProtocolOpenAIImage      = pluginkit.ProtocolOpenAIImage
+	ProtocolImageTasks       = pluginkit.ProtocolImageTasks
 	ProviderConverter        = pluginkit.ProviderConverter
 	ReplyHook                = pluginkit.ReplyHook
 	ReportHook               = pluginkit.ReportHook

@@ -10,6 +10,8 @@ import (
 
 type cacheQuotaResult int
 
+var errQuotaReservationInsufficient = errors.New("insufficient persisted quota")
+
 const (
 	cacheQuotaInsufficient cacheQuotaResult = iota
 	cacheQuotaOK
@@ -109,12 +111,15 @@ func persistUserQuotaDelta(id int, delta int) error {
 		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
 		return nil
 	}
-	result := DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
+	result := DB.Model(&User{}).Where("id = ? AND quota >= ?", id, -delta).Update("quota", gorm.Expr("quota + ?", delta))
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
+		if err := DB.Select("id").Take(&User{}, id).Error; err != nil {
+			return err
+		}
+		return errQuotaReservationInsufficient
 	}
 	return nil
 }
@@ -124,7 +129,7 @@ func persistTokenQuotaDelta(id int, delta int) error {
 		addNewRecord(BatchUpdateTypeTokenQuota, id, delta)
 		return nil
 	}
-	result := DB.Model(&Token{}).Where("id = ?", id).Updates(
+	result := DB.Model(&Token{}).Where("id = ? AND remain_quota >= ?", id, -delta).Updates(
 		map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota + ?", delta),
 			"used_quota":    gorm.Expr("used_quota - ?", delta),
@@ -135,7 +140,10 @@ func persistTokenQuotaDelta(id int, delta int) error {
 		return result.Error
 	}
 	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
+		if err := DB.Select("id").Take(&Token{}, id).Error; err != nil {
+			return err
+		}
+		return errQuotaReservationInsufficient
 	}
 	return nil
 }
@@ -192,6 +200,9 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 		if compensateErr != nil || compensated != cacheQuotaOK {
 			common.SysError(common.LogText("failed to compensate reserved user quota: result=%d error=%v", compensated, compensateErr))
 		}
+		if errors.Is(err, errQuotaReservationInsufficient) {
+			return false, invalidateUserCache(id)
+		}
 		return false, err
 	}
 	return true, nil
@@ -232,6 +243,9 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 		compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
 		if compensateErr != nil || compensated != cacheQuotaOK {
 			common.SysError(common.LogText("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
+		}
+		if errors.Is(err, errQuotaReservationInsufficient) {
+			return false, invalidateTokenCacheForMutation(key)
 		}
 		return false, err
 	}

@@ -2,6 +2,7 @@ package pluginkit
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -479,6 +480,8 @@ type UsageFieldSchema struct {
 type LoadedPlugin struct {
 	Meta   Meta
 	Engine *Engine
+	// SourceDigest identifies the exact implementation of a deferred task.
+	SourceDigest [sha256.Size]byte
 }
 
 // UsesSubmitEventDelta reports whether SSE submissions go through
@@ -587,7 +590,10 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 	engine.version = meta.Version
 	var requiredHooks []string
 	if meta.HasTaskPart() {
-		requiredHooks = []string{"buildSubmitRequest", "parseSubmitResponse", "parseTaskResult"}
+		requiredHooks = []string{"buildSubmitRequest", "parseSubmitResponse"}
+		if meta.FetchMode != "none" {
+			requiredHooks = append(requiredHooks, "parseTaskResult")
+		}
 		if slices.Contains(meta.SubmitResponseTypes, "sse") {
 			if UsesSubmitEventDelta(meta, engine) {
 				requiredHooks = append(requiredHooks, "parseSubmitEventDelta")
@@ -597,7 +603,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		}
 		if meta.FetchMode == "batch" {
 			requiredHooks = append(requiredHooks, "buildBatchQueryRequest", "parseBatchResult")
-		} else {
+		} else if meta.FetchMode == "per_task" {
 			requiredHooks = append(requiredHooks, "buildQueryRequest")
 		}
 	}
@@ -767,7 +773,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 	if err = validateProviderHooks(meta, engine); err != nil {
 		return nil, err
 	}
-	return &LoadedPlugin{Meta: meta, Engine: engine}, nil
+	return &LoadedPlugin{Meta: meta, Engine: engine, SourceDigest: sha256.Sum256([]byte(source))}, nil
 }
 
 // taskOnlyMetaFields are the manifest fields only a task part reads.
@@ -1265,8 +1271,8 @@ func normalizeV1Meta(meta *Meta) error {
 		return fmt.Errorf("plugin meta version must be semver")
 	}
 	if meta.HasTaskPart() {
-		if meta.FetchMode != "per_task" && meta.FetchMode != "batch" {
-			return fmt.Errorf("plugin meta fetchMode must be per_task or batch")
+		if meta.FetchMode != "per_task" && meta.FetchMode != "batch" && meta.FetchMode != "none" {
+			return fmt.Errorf("plugin meta fetchMode must be per_task, batch or none")
 		}
 		if len(meta.Models) == 0 {
 			return fmt.Errorf("plugin meta models must contain at least one model")

@@ -205,8 +205,13 @@ func setTaskImageCount(other *model.LogOther, value any) {
 // waits for an asynchronous upstream task before answering. The usage log
 // presents such requests as synchronous instead of as asynchronous jobs.
 func taskDeliveredInline(c *gin.Context, task *model.Task) bool {
-	if task != nil && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
-		return true
+	if task != nil {
+		if task.Platform == model.ImageTaskPlatform {
+			return false
+		}
+		if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+			return true
+		}
 	}
 	pinnedValue, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint)
 	if !exists {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -167,6 +168,81 @@ func TestDatabaseMigrationLifecycle(t *testing.T) {
 	assert.EqualValues(t, 1, tokens)
 	assert.EqualValues(t, 1, groups)
 	assert.EqualValues(t, 1, logs)
+
+	t.Run("image task reservation and lease", func(t *testing.T) {
+		ctx := t.Context()
+		buyer := User{Username: "image-migration-test", AffCode: "image-migration-test", Status: common.UserStatusEnabled, Quota: 1000}
+		require.NoError(t, DB.Create(&buyer).Error)
+		t.Cleanup(func() {
+			assert.NoError(t, DB.Where("user_id = ?", buyer.Id).Delete(&ImageJob{}).Error)
+			assert.NoError(t, DB.Where("user_id = ?", buyer.Id).Delete(&Task{}).Error)
+			assert.NoError(t, DB.Unscoped().Where("user_id = ?", buyer.Id).Delete(&Token{}).Error)
+			assert.NoError(t, DB.Unscoped().Delete(&buyer).Error)
+		})
+		key := Token{UserId: buyer.Id, Key: "image-migration-test", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 1000}
+		require.NoError(t, DB.Create(&key).Error)
+		now := time.Now().Unix()
+		assertQuota := func(remaining int) {
+			t.Helper()
+			var loadedUser User
+			var loadedToken Token
+			require.NoError(t, DB.First(&loadedUser, buyer.Id).Error)
+			require.NoError(t, DB.First(&loadedToken, key.Id).Error)
+			assert.Equal(t, remaining, loadedUser.Quota)
+			assert.Equal(t, remaining, loadedToken.RemainQuota)
+			assert.Equal(t, 1000-remaining, loadedToken.UsedQuota)
+		}
+		for i, final := range []struct {
+			status TaskStatus
+			quota  int
+		}{{TaskStatusSuccess, 70}, {TaskStatusFailure, 0}} {
+			id := fmt.Sprintf("image-migration-test-%d", i)
+			job := &ImageJob{PublicID: id, UserID: buyer.Id, DedupeKey: id, RequestHash: "request", State: ImageJobQueued, RunAfter: now}
+			task := &Task{TaskID: id, Platform: ImageTaskPlatform, UserId: buyer.Id, Status: TaskStatusQueued, Quota: 100,
+				PrivateData: TaskPrivateData{TokenId: key.Id}}
+			inserted, err := EnqueueImageJob(ctx, job, task, "wallet_only")
+			require.NoError(t, err)
+			require.True(t, inserted)
+			assertQuota(900 - 70*i)
+			duplicate := &ImageJob{PublicID: id + "-duplicate", UserID: buyer.Id, DedupeKey: id, RequestHash: job.RequestHash}
+			inserted, err = EnqueueImageJob(ctx, duplicate, task, "wallet_only")
+			require.NoError(t, err)
+			assert.False(t, inserted)
+			assert.Equal(t, id, duplicate.PublicID)
+			claimed, err := ClaimImageJob(ctx, now, time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			assert.Equal(t, id, claimed.PublicID)
+			next, err := ClaimImageJob(ctx, now, time.Minute)
+			require.NoError(t, err)
+			assert.Nil(t, next, "a worker must not take an active lease")
+			require.NoError(t, SetImageJobSending(ctx, claimed, task))
+			next, err = ClaimImageJob(ctx, now+60, time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, next)
+			assert.Equal(t, ImageJobSending, next.State)
+			assert.NotEqual(t, claimed.LeaseOwner, next.LeaseOwner)
+			task.Status = final.status
+			if final.status == TaskStatusSuccess {
+				task.SetData(map[string]bool{"stored": true})
+			}
+			committed, err := CommitImageJob(ctx, claimed, task, ImageJobDone, 0, final.quota)
+			require.NoError(t, err)
+			assert.False(t, committed, "a worker with an old lease must not settle")
+			committed, err = CommitImageJob(ctx, next, task, ImageJobDone, 0, final.quota)
+			require.NoError(t, err)
+			require.True(t, committed)
+			stored, err := FindImageTask(ctx, buyer.Id, id)
+			require.NoError(t, err)
+			assert.Equal(t, final.status, stored.Status)
+			assert.Equal(t, final.quota, stored.Quota)
+			assert.Equal(t, "wallet", stored.PrivateData.BillingSource)
+			if final.status == TaskStatusSuccess {
+				assert.JSONEq(t, `{"stored":true}`, string(stored.Data))
+			}
+			assertQuota(930)
+		}
+	})
 }
 
 // migrationFixtureDSN creates only explicitly named disposable test databases.

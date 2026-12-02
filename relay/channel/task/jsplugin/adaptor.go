@@ -75,6 +75,8 @@ type TaskAdaptor struct {
 	// multipartContentType is the Content-Type, with its boundary, of a
 	// multipart submit body.
 	multipartContentType string
+	deferred             bool
+	pollContext          context.Context
 }
 
 func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor { return &TaskAdaptor{plugin: plugin} }
@@ -86,7 +88,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && pinned.Plugin == a.plugin {
 			if protocolValue, present := c.Get(pluginruntime.ContextKeyProtocolRequest); present {
 				if protocolContext, valid := protocolValue.(pluginruntime.ProtocolRequestContext); valid {
-					if pinned.Protocol == pluginruntime.ProtocolOpenAIImage {
+					if pinned.Protocol == pluginruntime.ProtocolOpenAIImage || pinned.Protocol == pluginruntime.ProtocolImageTasks {
 						var err error
 						protocolContext, err = applyImageProtocolParamOverride(protocolContext, info)
 						if err != nil {
@@ -489,7 +491,8 @@ func relaysSubmitEvents(c *gin.Context) bool {
 // submitReplyLimit allows inline Base64 images in the submit reply and its
 // SSE events on routes that discard immediate results.
 func submitReplyLimit(c *gin.Context) int64 {
-	if pluginruntime.DiscardsImmediateResult(c) {
+	endpoint, _ := common.GetContextKeyType[pluginruntime.PinnedEndpoint](c, pluginruntime.ContextKeyPinnedEndpoint)
+	if pluginruntime.DiscardsImmediateResult(c) || endpoint.Protocol == pluginruntime.ProtocolImageTasks {
 		return max(maxInlineFileBytes(), maxTaskPluginPersistedJSONBytes)
 	}
 	return maxTaskPluginPersistedJSONBytes
@@ -657,13 +660,14 @@ func (a *TaskAdaptor) GetChannelName() string { return a.plugin.Meta.Name }
 func (a *TaskAdaptor) FetchMode() string      { return a.plugin.Meta.FetchMode }
 
 func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, proxy string) (*http.Response, error) {
+	pollCtx := a.taskPollContext()
 	// The host batches only tasks one credential account submitted, so the
 	// first task's account polls them all.
 	var first *model.Task
 	if len(tasks) > 0 {
 		first = tasks[0]
 	}
-	key, err := a.taskCredentialLine(context.Background(), key, first)
+	key, err := a.taskCredentialLine(pollCtx, key, first)
 	if err != nil {
 		return nil, err
 	}
@@ -680,7 +684,7 @@ func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, 
 	if err != nil {
 		return nil, err
 	}
-	descriptor, err := a.plugin.CallRequestDescriptor(pluginruntime.WithFetcher(context.Background(), a.hookFetcher(baseURL, proxy)), "buildBatchQueryRequest", ctx, taskContexts)
+	descriptor, err := a.plugin.CallRequestDescriptor(pluginruntime.WithFetcher(pollCtx, a.hookFetcher(baseURL, proxy)), "buildBatchQueryRequest", ctx, taskContexts)
 	if err != nil {
 		return nil, err
 	}
@@ -691,7 +695,8 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy str
 	if task != nil && task.PrivateData.Key != "" {
 		key = task.PrivateData.Key
 	}
-	key, err := a.taskCredentialLine(context.Background(), key, task)
+	pollCtx := a.taskPollContext()
+	key, err := a.taskCredentialLine(pollCtx, key, task)
 	if err != nil {
 		return nil, err
 	}
@@ -700,7 +705,7 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy str
 	if err != nil {
 		return nil, err
 	}
-	descriptor, err := a.plugin.CallRequestDescriptor(pluginruntime.WithFetcher(context.Background(), a.hookFetcher(baseURL, proxy)), "buildQueryRequest", ctx)
+	descriptor, err := a.plugin.CallRequestDescriptor(pluginruntime.WithFetcher(pollCtx, a.hookFetcher(baseURL, proxy)), "buildQueryRequest", ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -741,7 +746,7 @@ func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor r
 	if method == "" {
 		method = http.MethodGet
 	}
-	req, err := http.NewRequest(method, descriptor.URL, requestBody)
+	req, err := http.NewRequestWithContext(a.taskPollContext(), method, descriptor.URL, requestBody)
 	if err != nil {
 		return nil, err
 	}
@@ -752,7 +757,7 @@ func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor r
 	if err := channel.ApplyHeaderOverride(a.headerOverrideInfo(overrideKey(key, credential)), nil, req); err != nil {
 		return nil, err
 	}
-	if err := a.signTaskRequest(context.Background(), a.channelType(), baseURL, key, credential, method, req.URL, req.Header, bodySHA256(body)); err != nil {
+	if err := a.signTaskRequest(a.taskPollContext(), a.channelType(), baseURL, key, credential, method, req.URL, req.Header, bodySHA256(body)); err != nil {
 		return nil, err
 	}
 	client, err := service.GetHttpClientWithProxySettings(proxy, a.channelSetting())
@@ -868,7 +873,7 @@ func (a *TaskAdaptor) ParseBatchResult(tasks []*model.Task, resp *http.Response,
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := a.plugin.CallParseBatchResult(pluginruntime.WithFetcher(context.Background(), a.hookFetcher(baseURL, proxy)), ctx, input, pluginkit.HookHTTPResponse(resp))
+	parsed, err := a.plugin.CallParseBatchResult(pluginruntime.WithFetcher(a.taskPollContext(), a.hookFetcher(baseURL, proxy)), ctx, input, pluginkit.HookHTTPResponse(resp))
 	if err != nil {
 		reason := "hook_failed"
 		var invalid *pluginruntime.ResultError
@@ -905,7 +910,7 @@ func (a *TaskAdaptor) ParseBatchResult(tasks []*model.Task, resp *http.Response,
 					break
 				}
 			}
-			facts, rejected, hookErr := a.callCompletionUsage(context.Background(), itemCtx, jsonValue(&info), usageBody)
+			facts, rejected, hookErr := a.callCompletionUsage(a.taskPollContext(), itemCtx, jsonValue(&info), usageBody)
 			if hookErr == nil && rejected == nil {
 				upstreamModel, _ := itemCtx["upstreamModel"].(string)
 				originModel, _ := itemCtx["model"].(string)
@@ -941,7 +946,7 @@ func (a *TaskAdaptor) ParseTaskResult(task *model.Task, resp *http.Response, bod
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := a.plugin.CallParseTaskResult(pluginruntime.WithFetcher(context.Background(), a.hookFetcher(baseURL, proxy)), ctx, input, pluginkit.HookHTTPResponse(resp))
+	parsed, err := a.plugin.CallParseTaskResult(pluginruntime.WithFetcher(a.taskPollContext(), a.hookFetcher(baseURL, proxy)), ctx, input, pluginkit.HookHTTPResponse(resp))
 	if err != nil {
 		var invalid *pluginruntime.ResultError
 		if errors.As(err, &invalid) {
@@ -972,7 +977,7 @@ func (a *TaskAdaptor) ParseTaskResult(task *model.Task, resp *http.Response, bod
 	// The raw polling response only exists at this boundary. Capture upstream
 	// units here so the host settlement path can consume them from TaskInfo.
 	if a.hasHook(context.Background(), "extractUsageOnComplete") {
-		facts, rejected, hookErr := a.callCompletionUsage(context.Background(), ctx, jsonValue(result), input)
+		facts, rejected, hookErr := a.callCompletionUsage(a.taskPollContext(), ctx, jsonValue(result), input)
 		if hookErr == nil && rejected == nil {
 			upstreamModel, _ := ctx["upstreamModel"].(string)
 			originModel, _ := ctx["model"].(string)
@@ -1541,7 +1546,7 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 		maps.Copy(requestHeaders, a.requestHeaders)
 		files = append(files, a.files...)
 	}
-	if c != nil {
+	if c != nil && !a.deferred {
 		requestHeaders = map[string]string{}
 		files = make([]map[string]any, 0)
 		if prepared, exists := c.Get(pluginruntime.ContextKeyRouteRequest); exists {

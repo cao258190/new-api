@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
+	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -39,6 +40,8 @@ type TaskSubmitResult struct {
 	Quota          int
 	Immediate      *relaycommon.TaskInfo
 	PluginState    []byte
+	DeferredBody   io.Reader
+	Deferred       *taskjsplugin.DeferredSubmission
 	//PerCallPrice   types.PriceData
 }
 
@@ -394,8 +397,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PriceData.FreeModel = true
 	} else if info.Billing != nil || !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
-		if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
-			return nil, service.TaskErrorFromAPIError(apiErr)
+		if !isDeferredImageTask(c) {
+			if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
+				return nil, service.TaskErrorFromAPIError(apiErr)
+			}
 		}
 	}
 
@@ -410,7 +415,34 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if apiErr != nil {
 		return nil, requestplugin.TaskError(apiErr)
 	}
+	if isDeferredImageTask(c) {
+		plugin, ok := adaptor.(*taskjsplugin.TaskAdaptor)
+		if !ok {
+			return nil, service.TaskErrorWrapperLocal(errors.New("image task requires a task plugin"), "plugin_request_invalid", http.StatusBadRequest)
+		}
+		return &TaskSubmitResult{
+			Platform:     platform,
+			Quota:        info.PriceData.Quota,
+			DeferredBody: requestBody,
+			Deferred:     plugin.DeferSubmission(c),
+		}, nil
+	}
 
+	return sendTaskSubmission(c, info, platform, adaptor, requestBody)
+}
+
+func isDeferredImageTask(c *gin.Context) bool {
+	pinned, _ := common.GetContextKeyType[jsplugin.PinnedEndpoint](c, jsplugin.ContextKeyPinnedEndpoint)
+	return pinned.Protocol == jsplugin.ProtocolImageTasks
+}
+
+// SendDeferredImageTask uses the same response and quota handling as a normal
+// task submission. The caller has already persisted the quota reservation.
+func SendDeferredImageTask(c *gin.Context, info *relaycommon.RelayInfo, adaptor *taskjsplugin.TaskAdaptor, body io.Reader) (*TaskSubmitResult, *dto.TaskError) {
+	return sendTaskSubmission(c, info, model.ImageTaskPlatform, adaptor, body)
+}
+
+func sendTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo, platform constant.TaskPlatform, adaptor channel.TaskAdaptor, requestBody io.Reader) (*TaskSubmitResult, *dto.TaskError) {
 	// 9. 发送请求
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
@@ -423,7 +455,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if resp.StatusCode/100 != 2 {
-		responseBody, _ := io.ReadAll(resp.Body)
+		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
 	}
 	// 10. Parse only. The controller presents the response after the durable

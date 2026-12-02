@@ -98,11 +98,19 @@ var hostProtocols = []HostProtocolDefinition{
 		{Name: "generate", Methods: []string{http.MethodPost}, Path: "/v1/images/generations", BodyKinds: []BodyKind{BodyJSON}, ModelField: "model", RequiredProtocolMembers: []string{"decodeRequest", "render"}},
 		{Name: "edit", Methods: []string{http.MethodPost}, Path: "/v1/images/edits", BodyKinds: []BodyKind{BodyJSON, BodyMultipart}, ModelField: "model", RequiredProtocolMembers: []string{"decodeRequest", "render"}},
 	}},
+	{Name: ProtocolImageTasks, Operations: []HostProtocolOperation{
+		{Name: "create", Methods: []string{http.MethodPost}, Path: "/v1/images/tasks", BodyKinds: []BodyKind{BodyJSON, BodyMultipart}, ModelField: "model", RequiredProtocolMembers: []string{"decodeRequest", "render"}},
+		{Name: "retrieve", Methods: []string{http.MethodGet}, Path: "/v1/images/tasks/:task_id", BodyKinds: []BodyKind{BodyNone}},
+		{Name: "content", Methods: []string{http.MethodGet, http.MethodHead}, Path: "/v1/images/tasks/:task_id/content/:index", BodyKinds: []BodyKind{BodyNone}},
+	}},
 }
 
 // ProtocolOpenAIImage is the host protocol that serves the OpenAI Images API
 // (`POST /v1/images/generations` and `POST /v1/images/edits`) from a plugin.
 const ProtocolOpenAIImage = "openai_image"
+
+// ProtocolImageTasks persists a submission before executing its image plugin.
+const ProtocolImageTasks = "image_tasks"
 
 func HostProtocol(name string) (HostProtocolDefinition, bool) {
 	for _, definition := range hostProtocols {
