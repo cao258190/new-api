@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -165,109 +166,50 @@ jobs:
         run: go test ./controller -run '^TestGroupRenameDatabaseMatrix$' -count=1 -v
 
   published-image:
-    if: (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify-image]')) && github.repository == 'cao258190/new-api'
-    name: Verify signed release image (${{ matrix.arch }})
+    name: Verify and start image (${{ matrix.arch }})
+    if: contains(github.event.head_commit.message, '[verify-image]') && github.repository == 'cao258190/new-api'
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
-            platform: linux/amd64
             runner: ubuntu-24.04
           - arch: arm64
-            platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
     env:
+      RELEASE_RUN: '46892289737'
       RELEASE_VERSION: custom-v2026.12.02.1
       RELEASE_SHA: 4a8fc3084c0c462f2214c1da45ff82b6cf05c75c
-      IMAGE: caozhihong123/new-api:custom-v2026.12.02.1
-      PLATFORM: ${{ matrix.platform }}
-      ARCH: ${{ matrix.arch }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .github/scripts/release-verification
     steps:
-      - name: Check out candidate source
+      - name: Check out verifier
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
-      - name: Verify signed immutable multi-architecture image
+      - name: Download signed image verification
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          digest=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          cosign verify --certificate-identity "https://github.com/cao258190/new-api/.github/workflows/docker-build.yml@refs/tags/$RELEASE_VERSION" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "caozhihong123/new-api@$digest" > "$RUNNER_TEMP/signatures.json"
-          docker buildx imagetools inspect --raw "$IMAGE" > "$RUNNER_TEMP/index.json"
-          DIGEST="$digest" python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          root = Path(os.environ['RUNNER_TEMP'])
-          signatures = json.loads((root / 'signatures.json').read_text(encoding='utf-8'))
-          index = json.loads((root / 'index.json').read_text(encoding='utf-8'))
-          entries = [entry for entry in index['manifests'] if entry.get('platform', {}).get('os') == 'linux']
-          assert sorted(entry['platform']['architecture'] for entry in entries) == ['amd64', 'arm64']
-          digest = os.environ['DIGEST']
-          assert any(signature['critical']['image']['docker-manifest-digest'] == digest for signature in signatures)
-          print(json.dumps({'digest': digest, 'platforms': sorted(entry['platform']['architecture'] for entry in entries)}))
-          PY
-      - name: Start and inspect the release image
-        run: |
-          set -euo pipefail
-          docker pull --platform "$PLATFORM" "$IMAGE"
-          docker image inspect "$IMAGE" > "$RUNNER_TEMP/image.json"
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          image = json.loads(Path(os.environ['RUNNER_TEMP'], 'image.json').read_text(encoding='utf-8'))[0]
-          assert image['Architecture'] == os.environ['ARCH']
-          assert image['Config']['Labels']['org.opencontainers.image.revision'] == os.environ['RELEASE_SHA']
-          assert image['Config']['Labels']['org.opencontainers.image.version'] == os.environ['RELEASE_VERSION']
-          PY
-          docker run -d --rm --name new-api-release-smoke -p 127.0.0.1::3000 \
-            -e SESSION_SECRET="$(openssl rand -hex 32)" -e CRYPTO_SECRET="$(openssl rand -hex 32)" "$IMAGE"
-          port=$(docker port new-api-release-smoke 3000/tcp | sed 's/.*://')
-          base="http://127.0.0.1:$port"
-          for attempt in $(seq 1 90); do
-            if curl -fsS "$base/api/status" > "$RUNNER_TEMP/status.json"; then
-              if jq -e --arg version "$RELEASE_VERSION" '.success and .data.version == $version' "$RUNNER_TEMP/status.json" >/dev/null; then
-                break
-              fi
-            fi
-            if [ "$attempt" -eq 90 ]; then docker logs --tail 100 new-api-release-smoke; exit 1; fi
-            sleep 2
-          done
-          python3 - "$base" <<'PY'
-          from html.parser import HTMLParser
-          import sys
-          from urllib.request import urlopen
-
-          class Assets(HTMLParser):
-              def __init__(self):
-                  super().__init__()
-                  self.paths = set()
-              def handle_starttag(self, tag, attrs):
-                  fields = dict(attrs)
-                  path = fields.get('src') if tag == 'script' else fields.get('href') if tag == 'link' and fields.get('rel') == 'stylesheet' else None
-                  if path and path.startswith('/static/'):
-                      self.paths.add(path)
-
-          base = sys.argv[1]
-          pages = Assets()
-          for route in ('/', '/image-studio'):
-              with urlopen(base + route, timeout=15) as response:
-                  html = response.read().decode('utf-8')
-                  assert response.status == 200 and '<html' in html.lower()
-                  pages.feed(html)
-          assert any(path.endswith('.js') for path in pages.paths)
-          assert any(path.endswith('.css') for path in pages.paths)
-          for path in pages.paths:
-              with urlopen(base + path, timeout=15) as response:
-                  assert response.status == 200 and response.read(1)
-          print('status, home, image studio and frontend assets passed')
-          PY
-          docker inspect new-api-release-smoke --format '{{.RestartCount}}' | grep -qx 0
-          docker stop --time 5 new-api-release-smoke
-          docker image inspect "$IMAGE" --format '{{.Id}} {{.Architecture}}'
+          sha=$(gh run view "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)
+          test "$sha" = "$RELEASE_SHA"
+          gh run watch "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" --compact --exit-status
+          gh run download "$RELEASE_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "new-api-release-$RELEASE_VERSION" --dir .
+      - name: Check registry digests and attestations
+        run: python3 verify-registry.py "$RELEASE_SHA"
+      - name: Start immutable image
+        run: python3 smoke-image.py
+      - name: Upload verification evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-image-verification-${{ matrix.arch }}
+          path: |
+            .github/scripts/release-verification/registry-verification.json
+            .github/scripts/release-verification/image-smoke.json
+          if-no-files-found: error
+          retention-days: 90
