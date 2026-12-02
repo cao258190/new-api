@@ -15,15 +15,15 @@ concurrency:
 # Reuse local frontend and accounting checks; verify affected Go paths on Linux.
 # Production publishing remains a separate, protected registry workflow.
 env:
-  SOURCE_SHA: c33e69bc822c94fc73dda2115c86ff015fa410e2
-  UPSTREAM_SHA: c9c6da2786b6a0912215127e78e28fbc6650c85f
-  RELEASE_VERSION: custom-v2026.11.19.8-rc.1
-  IMAGE_REF: new-api-staging:custom-v2026.11.19.8-rc.1
+  SOURCE_SHA: 14a2ecdf961b9684f5109ab5f641a604ea28ea24
+  UPSTREAM_SHA: b6977863258161e6f8e3a574c39d55920a2034ac
+  RELEASE_VERSION: custom-v2026.12.02.2-rc.1
+  IMAGE_REF: new-api-staging:custom-v2026.12.02.2-rc.1
 
 jobs:
   verify:
-    name: Verify stream start and response regression
-    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/request-plugin-usage-rewrite'
+    name: Verify group rename and routing regression
+    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/staging-group-ids-20261202'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -42,7 +42,7 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
-      - name: Verify root module, stream start and response accounting
+      - name: Verify root module and group rename behavior
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -50,8 +50,7 @@ jobs:
           touch web/dist/index.html
           go vet ./...
           go build ./...
-          go test ./controller ./middleware ./model ./pkg/jsplugin ./pkg/requestpatch ./plugins ./relay/... ./service ./i18n
-          go test -race ./relay/requestplugin -run TestStreamStart -count=1
+          go test -p 4 ./... -count=1
       - name: Verify relaykit independently
         working-directory: relaykit
         run: |
@@ -59,7 +58,7 @@ jobs:
           go build ./...
           go test ./dto ./relayconvert/...
   build:
-    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/request-plugin-usage-rewrite'
+    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/staging-group-ids-20261202'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -131,7 +130,7 @@ jobs:
           jq -n --arg version "$RELEASE_VERSION" --arg image "$IMAGE_REF" --arg id "$image_id" \
             --arg source "$(git rev-parse HEAD)" --arg upstream "$UPSTREAM_SHA" \
             --arg workflow_sha "$GITHUB_SHA" --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{version:$version,image_ref:$image,image_id:$id,source_sha:$source,upstream_sha:$upstream,workflow_sha:$workflow_sha,platform:"linux/amd64",run_url:$run_url,purpose:"isolated staging only",tests:{local:"requestplugin, requestpatch, plugins, channel, relay/common and service tests passed; Responses text, reasoning, tool-call output, input replay and failure cases passed",frontend:"typecheck and 14 config-form tests passed; existing schema form reused; changed plugin lint/format passed; production frontend built in this image",linux_regression:"separate Verify stream start and response regression job plus focused stream-start race test; require overall run success",database_matrix:"not rerun: no schema, query or driver changes",image_smoke:"passed"},security_scanning:{enabled:false,policy:"existing isolated staging policy"}}' \
+            '{version:$version,image_ref:$image,image_id:$id,source_sha:$source,upstream_sha:$upstream,workflow_sha:$workflow_sha,platform:"linux/amd64",run_url:$run_url,purpose:"isolated staging only",tests:{local:"67 focused frontend tests, frontend typecheck, touched-file lint and formatting, root Go build and group-related Go regressions passed on source 14a2ecdf9",frontend:"typecheck and 67 focused tests passed locally; production frontend built in this image",linux_regression:"separate Verify group rename and routing regression job runs root vet, build and full tests on Linux; require overall run success",database_matrix:"group rename persistence and stable references verified on SQLite 3.50.4, MySQL 5.7.44 and PostgreSQL 9.6.24; no schema changes",image_smoke:"passed"},security_scanning:{enabled:false,policy:"existing isolated staging policy"}}' \
             > "$RUNNER_TEMP/release/release.json"
           docker save "$IMAGE_REF" | gzip -1 > "$RUNNER_TEMP/release/image.tar.gz"
           cd "$RUNNER_TEMP/release"
