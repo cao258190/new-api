@@ -25,6 +25,7 @@ import (
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -274,9 +275,21 @@ func writeImageTask(c *gin.Context, status int, id string) {
 			body["status"] = "expired"
 			break
 		}
+		contentBase := strings.TrimSpace(system_setting.TaskPublicAddress)
+		if service.ValidateTaskArtifactBaseURL(contentBase) != nil {
+			contentBase = ""
+		}
+		contentPath := strings.TrimRight(contentBase, "/") + pollURL + "/content/"
 		images := make([]gin.H, 0, len(result.Images))
 		for i, image := range result.Images {
-			entry := gin.H{"url": pollURL + "/content/" + strconv.Itoa(i), "media_type": image.MediaType}
+			index := strconv.Itoa(i)
+			access, err := service.IssueTaskArtifactAccess(id, service.ImageTaskArtifactKeyPrefix+index)
+			if err != nil {
+				respondPluginProtocolError(c, http.StatusInternalServerError, "task_result_unavailable", "Image task result is unavailable")
+				return
+			}
+			contentURL := contentPath + index + "?" + service.TaskArtifactAccessQueryParameter + "=" + access
+			entry := gin.H{"url": contentURL, "media_type": image.MediaType}
 			if image.RevisedPrompt != "" {
 				entry["revised_prompt"] = image.RevisedPrompt
 			}
@@ -293,9 +306,25 @@ func writeImageTask(c *gin.Context, status int, id string) {
 }
 
 func ImageTaskContent(c *gin.Context) {
-	task := loadOwnedImageTask(c, c.Param("task_id"))
-	if task == nil {
-		return
+	id := c.Param("task_id")
+	var task *model.Task
+	if middleware.IsTaskArtifactAccess(c) {
+		if !imageTaskIDValid(id) {
+			writeTaskArtifactError(c, http.StatusNotFound, "image_not_found", "Image task content not found")
+			return
+		}
+		var exists bool
+		var err error
+		task, exists, err = getTaskForArtifactRequest(c, id)
+		if err != nil || !exists || task == nil || task.Platform != model.ImageTaskPlatform {
+			writeTaskArtifactError(c, http.StatusNotFound, "image_not_found", "Image task content not found")
+			return
+		}
+	} else {
+		task = loadOwnedImageTask(c, id)
+		if task == nil {
+			return
+		}
 	}
 	var result imageTaskStoredResult
 	index, err := strconv.Atoi(c.Param("index"))

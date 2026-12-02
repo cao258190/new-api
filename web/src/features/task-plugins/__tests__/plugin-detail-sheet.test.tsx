@@ -214,6 +214,41 @@ describe('PluginDetailSheet host protocol endpoints', () => {
     expect(screen.queryByText('background')).toBeNull()
   })
 
+  test('given an image_tasks claim, the overview lists submission, status and both signed content methods', async () => {
+    renderSheet({ protocols: ['image_tasks'] })
+
+    await screen.findByText('/v1/images/tasks')
+    const submit = within(endpointRow('/v1/images/tasks'))
+    expect(submit.getByText('POST')).toBeVisible()
+    expect(submit.getByText('API key is required')).toBeVisible()
+
+    const status = within(endpointRow('/v1/images/tasks/{task_id}'))
+    expect(status.getByText('GET')).toBeVisible()
+    expect(status.getByText('Check task status')).toBeVisible()
+    expect(status.getByText('API key is required')).toBeVisible()
+
+    const content = screen.getAllByText(
+      '/v1/images/tasks/{task_id}/content/{index}'
+    )
+    expect(content).toHaveLength(2)
+    for (const [index, method, label] of [
+      [0, 'GET', 'Download image'],
+      [1, 'HEAD', 'Check image headers'],
+    ] as const) {
+      const item = content[index].closest('li')
+      if (!item) {
+        throw new Error('Expected an image content endpoint row')
+      }
+      const row = within(item)
+      expect(row.getByText(method)).toBeVisible()
+      expect(row.getByText(label)).toBeVisible()
+      expect(row.getByText('Signed URL (no API key required)')).toBeVisible()
+      expect(
+        row.getByRole('button', { name: 'Copy endpoint path' })
+      ).toBeVisible()
+    }
+  })
+
   test('given a claim narrowing the protocol to a model subset, the subset is marked without printing the model list', async () => {
     renderSheet({
       models: ['kling-v1', 'kling-v2-master'],

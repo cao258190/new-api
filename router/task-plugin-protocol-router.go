@@ -51,7 +51,7 @@ func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, 
 	case "image_tasks.retrieve":
 		return []gin.HandlerFunc{middleware.RouteTag("relay"), middleware.TokenAuthForObservation(), controller.RetrieveImageTask}, nil
 	case "image_tasks.content":
-		return []gin.HandlerFunc{middleware.RouteTag("relay"), middleware.TokenAuthForObservation(), controller.ImageTaskContent}, nil
+		return []gin.HandlerFunc{middleware.RouteTag("relay"), middleware.ImageTaskContentAuth(), controller.ImageTaskContent}, nil
 	case "openai_video.create":
 		return []gin.HandlerFunc{
 			middleware.RouteTag("relay"), middleware.TokenAuth(), middleware.SystemPerformanceCheck(),

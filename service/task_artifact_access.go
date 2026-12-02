@@ -15,10 +15,12 @@ import (
 
 const (
 	TaskArtifactAccessQueryParameter = "access"
-	taskArtifactAccessVersion        = "v1"
-	taskArtifactAccessLength         = 43
-	maxTaskArtifactTaskIDLength      = 191
-	maxTaskArtifactKeyLength         = 128
+	// ImageTaskArtifactKeyPrefix keeps image signatures separate from native artifact routes.
+	ImageTaskArtifactKeyPrefix  = "image_tasks/"
+	taskArtifactAccessVersion   = "v1"
+	taskArtifactAccessLength    = 43
+	maxTaskArtifactTaskIDLength = 191
+	maxTaskArtifactKeyLength    = 128
 )
 
 var ErrTaskArtifactAccessInvalid = errors.New("task artifact access is invalid")

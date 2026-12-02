@@ -12,6 +12,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -61,6 +63,9 @@ func TestHostProtocolRegistryDrivesProtocolRoutesOnce(t *testing.T) {
 // the completed image count instead of the requested count.
 func TestImageTaskProtocol(t *testing.T) {
 	h := newRelayHarness(t)
+	oldAddress := system_setting.TaskPublicAddress
+	system_setting.TaskPublicAddress = h.gateway.URL
+	t.Cleanup(func() { system_setting.TaskPublicAddress = oldAddress })
 	require.NoError(t, model.DB.AutoMigrate(&model.ImageJob{}))
 	t.Setenv("IMAGE_TASK_DATA_DIR", t.TempDir())
 	t.Setenv("IMAGE_TASK_WORKERS", "1")
@@ -102,7 +107,9 @@ func TestImageTaskProtocol(t *testing.T) {
 		t.Helper()
 		req, err := http.NewRequest(method, h.gateway.URL+path, body)
 		require.NoError(t, err)
-		req.Header.Set("Authorization", "Bearer "+key)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
 		if idem != "" {
 			req.Header.Set("Idempotency-Key", idem)
 		}
@@ -157,17 +164,38 @@ func TestImageTaskProtocol(t *testing.T) {
 		}, 8*time.Second, 50*time.Millisecond)
 	}
 	await(location, "completed")
-	imagePath := gjson.GetBytes(taskResult, "data.0.url").String()
-	assert.Equal(t, location+"/content/0", imagePath)
+	imageURL, err := url.Parse(gjson.GetBytes(taskResult, "data.0.url").String())
+	require.NoError(t, err)
+	assert.Equal(t, h.gateway.URL, imageURL.Scheme+"://"+imageURL.Host)
+	assert.Equal(t, location+"/content/0", imageURL.Path)
+	require.NotEmpty(t, imageURL.Query().Get("access"))
+	imagePath := imageURL.RequestURI()
 	assert.Equal(t, 1, len(gjson.GetBytes(taskResult, "data").Array()))
-	status, _, _ = call(http.MethodGet, imagePath, "", "", "", nil)
+	status, _, _ = call(http.MethodGet, location, "", "", "", nil)
 	assert.Equal(t, http.StatusUnauthorized, status)
-	status, hdr, body = call(http.MethodGet, imagePath, relayTestToken, "", "", nil)
+	status, _, _ = call(http.MethodGet, imageURL.Path, "", "", "", nil)
+	assert.Equal(t, http.StatusUnauthorized, status)
+	status, hdr, body = call(http.MethodGet, imagePath, "", "", "", nil)
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "image/png", hdr.Get("Content-Type"))
+	assert.Equal(t, "private, no-store", hdr.Get("Cache-Control"))
+	assert.Equal(t, "no-referrer", hdr.Get("Referrer-Policy"))
 	assert.Equal(t, sha256.Sum256(pngBytes.Bytes()), sha256.Sum256(body))
-	status, _, _ = call(http.MethodGet, imagePath, otherToken.Key, "", "", nil)
+	status, hdr, body = call(http.MethodHead, imagePath, "", "", "", nil)
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "image/png", hdr.Get("Content-Type"))
+	assert.Empty(t, body)
+	status, _, _ = call(http.MethodGet, imageURL.Path, otherToken.Key, "", "", nil)
 	assert.Equal(t, http.StatusNotFound, status)
+	for _, invalidURL := range []string{
+		imageURL.Path + "?access=invalid",
+		imagePath + "&access=duplicate",
+		location + "/content/1?" + imageURL.RawQuery,
+		path + "/task_00000000000000000000000000000000/content/0?" + imageURL.RawQuery,
+	} {
+		status, _, _ = call(http.MethodGet, invalidURL, "", "", "", nil)
+		assert.Equal(t, http.StatusNotFound, status)
+	}
 	successQuota := 100_000_000 - int(0.1*common.QuotaPerUnit)
 	balance, err := model.GetUserQuota(h.userID, true)
 	require.NoError(t, err)
@@ -225,14 +253,27 @@ func TestImageTaskProtocol(t *testing.T) {
 		Updates(map[string]any{"remain_quota": 0, "status": common.TokenStatusExhausted}).Error)
 	status, _, _ = call(http.MethodGet, location, relayTestToken, "", "", nil)
 	assert.Equal(t, http.StatusOK, status, "exhausted tokens can retrieve their completed tasks")
-	status, _, _ = call(http.MethodHead, imagePath, relayTestToken, "", "", nil)
+	status, _, _ = call(http.MethodHead, imageURL.Path, relayTestToken, "", "", nil)
 	assert.Equal(t, http.StatusOK, status)
 	status, _, _ = create("", request)
 	assert.Equal(t, http.StatusUnauthorized, status, "exhausted tokens cannot submit new tasks")
 	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", h.tokenID).
 		Updates(map[string]any{"remain_quota": successQuota, "status": common.TokenStatusEnabled, "expired_time": time.Now().Add(-time.Minute).Unix()}).Error)
-	status, _, _ = call(http.MethodGet, imagePath, relayTestToken, "", "", nil)
-	assert.Equal(t, http.StatusUnauthorized, status, "expired tokens cannot retrieve images")
+	status, _, _ = call(http.MethodGet, imageURL.Path, relayTestToken, "", "", nil)
+	assert.Equal(t, http.StatusUnauthorized, status, "expired tokens cannot use the authenticated download")
+	status, _, _ = call(http.MethodGet, imagePath, "", "", "", nil)
+	assert.Equal(t, http.StatusOK, status, "the signed download works independently of the API token")
+
+	var expired map[string]any
+	taskID := strings.TrimPrefix(location, path+"/")
+	task, err := model.FindImageTask(t.Context(), h.userID, taskID)
+	require.NoError(t, err)
+	require.NoError(t, task.GetData(&expired))
+	expired["expires_at"] = time.Now().Add(-time.Minute).Unix()
+	task.SetData(expired)
+	require.NoError(t, model.DB.Model(task).Update("data", task.Data).Error)
+	status, _, _ = call(http.MethodGet, imagePath, "", "", "", nil)
+	assert.Equal(t, http.StatusGone, status, "the signed URL expires with its image")
 }
 
 func TestImageTaskProtocolPollsAnotherPlugin(t *testing.T) {
