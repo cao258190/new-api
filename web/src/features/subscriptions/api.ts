@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import type {
   ApiResponse,
@@ -235,5 +236,8 @@ export async function updateBillingPreference(
 
 export async function getGroups(): Promise<ApiResponse<string[]>> {
   const res = await api.get('/api/group')
+  if (res.data.success && res.data.group_names) {
+    useGroupNamesStore.getState().setNames(res.data.group_names)
+  }
   return res.data
 }

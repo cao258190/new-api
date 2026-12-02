@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { Label } from '@/components/ui/label'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import { formatQuota, formatCompactNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -43,12 +44,14 @@ function InfoItem({ label, value }: { label: string; value: string | number }) {
   )
 }
 
+/** Show a log owner's details using the current group display name. */
 export function UserInfoDialog({
   userId,
   open,
   onOpenChange,
 }: UserInfoDialogProps) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
   const [userInfo, setUserInfo] = useState<UserInfo | null>(null)
   const [isLoading, setIsLoading] = useState(false)
 
@@ -126,7 +129,10 @@ export function UserInfoDialog({
               value={formatCompactNumber(userInfo.request_count)}
             />
             {userInfo.group && (
-              <InfoItem label={t('User Group')} value={userInfo.group} />
+              <InfoItem
+                label={t('User Group')}
+                value={groupLabel(userInfo.group)}
+              />
             )}
           </div>
 

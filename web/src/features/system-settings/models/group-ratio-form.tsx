@@ -66,6 +66,7 @@ import {
 } from './group-ratio-visual-editor'
 
 type GroupFormValues = {
+  GroupNames: string
   GroupRatio: string
   TopupGroupRatio: string
   UserUsableGroups: string
@@ -82,6 +83,7 @@ type GroupRatioFormProps = {
   isSaving: boolean
 }
 
+/** Keep shared group IDs stable across visual and JSON name editing. */
 export const GroupRatioForm = memo(function GroupRatioForm({
   form,
   onSave,
@@ -168,6 +170,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             section={section}
             onSectionChange={setSection}
             groupRatio={values.GroupRatio ?? ''}
+            groupNames={values.GroupNames ?? '{}'}
             topupGroupRatio={values.TopupGroupRatio ?? ''}
             userUsableGroups={values.UserUsableGroups ?? ''}
             groupGroupRatio={values.GroupGroupRatio ?? ''}
@@ -231,6 +234,31 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           />
         ) : (
           <SettingsForm onSubmit={form.handleSubmit(onSave)}>
+            <FormField
+              control={form.control}
+              name='GroupNames'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Group names')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                      heightClassName='h-40 min-h-40 max-h-40'
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Map permanent group IDs to names. Keep IDs unchanged when renaming groups.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
             <FormField
               control={form.control}
               name='GroupRatio'

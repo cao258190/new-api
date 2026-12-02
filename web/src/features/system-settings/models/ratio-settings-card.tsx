@@ -133,6 +133,7 @@ const createModelSchema = (t: Translate) =>
 
 const createGroupSchema = (t: Translate) =>
   z.object({
+    GroupNames: createJsonStringField(t),
     GroupRatio: createJsonStringField(t),
     TopupGroupRatio: createJsonStringField(t),
     UserUsableGroups: createJsonStringField(t),
@@ -244,6 +245,7 @@ export function RatioSettingsCard({
   )
 
   const groupNormalizedDefaults = useRef({
+    GroupNames: normalizeJsonString(groupDefaults.GroupNames),
     GroupRatio: normalizeJsonString(groupDefaults.GroupRatio),
     TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
     UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
@@ -284,6 +286,7 @@ export function RatioSettingsCard({
     mode: 'onChange',
     defaultValues: {
       ...groupDefaults,
+      GroupNames: formatJsonForTextarea(groupDefaults.GroupNames),
       GroupRatio: formatJsonForTextarea(groupDefaults.GroupRatio),
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
@@ -334,6 +337,7 @@ export function RatioSettingsCard({
 
   useEffect(() => {
     groupNormalizedDefaults.current = {
+      GroupNames: normalizeJsonString(groupDefaults.GroupNames),
       GroupRatio: normalizeJsonString(groupDefaults.GroupRatio),
       TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
       UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
@@ -348,6 +352,7 @@ export function RatioSettingsCard({
 
     groupForm.reset({
       ...groupDefaults,
+      GroupNames: formatJsonForTextarea(groupDefaults.GroupNames),
       GroupRatio: formatJsonForTextarea(groupDefaults.GroupRatio),
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
@@ -412,6 +417,7 @@ export function RatioSettingsCard({
   const saveGroupRatios = useCallback(
     async (values: GroupFormValues) => {
       const normalized = {
+        GroupNames: normalizeJsonString(values.GroupNames),
         GroupRatio: normalizeJsonString(values.GroupRatio),
         TopupGroupRatio: normalizeJsonString(values.TopupGroupRatio),
         UserUsableGroups: normalizeJsonString(values.UserUsableGroups),

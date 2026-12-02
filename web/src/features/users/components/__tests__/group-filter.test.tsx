@@ -32,6 +32,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { api } from '@/lib/api'
 import { Route as UsersRoute } from '@/routes/_authenticated/users/index'
 import { useAuthStore } from '@/stores/auth-store'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import { UsersProvider } from '../users-provider'
 import { UsersTable } from '../users-table'
@@ -50,12 +51,22 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear())
   localStorage.clear()
   useAuthStore.getState().auth.reset()
+  useGroupNamesStore.setState({ names: {} })
 })
 
-async function renderUsers(initialEntry = '/users/') {
+async function renderUsers(
+  initialEntry = '/users/',
+  groupNames: Record<string, string> = {}
+) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'premium'] } }
+      return {
+        data: {
+          success: true,
+          data: ['default', 'premium'],
+          group_names: groupNames,
+        },
+      }
     }
     return {
       data: {
@@ -151,4 +162,14 @@ it('restores the user group filter from the page URL on load', async () => {
   expect(get).toHaveBeenCalledWith(premiumSearchUrl)
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
   expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+})
+
+it('shows the renamed group while filtering by the original permanent ID', async () => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers('/users/', { premium: '高速线路' })
+  await user.click(getGroupFilterTrigger())
+  await user.click(await screen.findByRole('option', { name: /^高速线路/ }))
+  await waitFor(() => expect(get).toHaveBeenLastCalledWith(premiumSearchUrl))
+  expect(router.state.location.search).toMatchObject({ group: ['premium'] })
+  expect(getGroupFilterTrigger()).toHaveTextContent('高速线路')
 })

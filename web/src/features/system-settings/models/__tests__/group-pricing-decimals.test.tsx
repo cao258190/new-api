@@ -59,7 +59,9 @@ test.each([
   async (key, index) => {
     const user = userEvent.setup()
     render(<PricingFixture />)
-    const row = screen.getByDisplayValue('default').closest('tr')
+    const row = screen
+      .getByRole('textbox', { name: 'Group name' })
+      .closest('tr')
     assert(row)
     const input = within(row).getAllByRole('spinbutton')[
       index
