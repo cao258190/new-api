@@ -1,0 +1,258 @@
+name: Verify current branch for formal release
+
+on:
+  push:
+    branches: [codex/release-qa-20261202]
+    paths: [.github/workflows/release-qa-20261202.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-qa-20261202
+  cancel-in-progress: false
+
+env:
+  SOURCE_SHA: 4a8fc3084c0c462f2214c1da45ff82b6cf05c75c
+  GOWORK: 'off'
+
+jobs:
+  backend:
+    if: github.event_name == 'push'
+    name: Formal release Go modules vet, build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout reviewed current branch source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+            pluginkit/go.sum
+      - name: Verify the root module
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p web/dist
+          touch web/dist/index.html
+          go vet ./...
+          go build ./...
+          go test -p 4 ./... -count=1
+      - name: Verify independently buildable modules
+        run: |
+          set -euo pipefail
+          for module in relaykit tokenkit pluginkit; do
+            echo "Verify $module"
+            (cd "$module" && GOWORK=off go vet ./... && GOWORK=off go build ./... && GOWORK=off go test ./... -count=1)
+          done
+
+  frontend:
+    if: github.event_name == 'push'
+    name: Formal release frontend typecheck and full tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout reviewed current branch source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.4'
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun check -b
+      - name: Test
+        run: bun run test
+
+  migrations:
+    if: github.event_name == 'push'
+    name: Formal release three database upgrade matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:5.7.44
+        env:
+          MYSQL_ROOT_PASSWORD: database-test-only
+          MYSQL_DATABASE: newapi_test
+          MYSQL_ROOT_HOST: '%'
+        ports: [3306:3306]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pdatabase-test-only --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+      postgres:
+        image: postgres:9.6.24
+        env:
+          POSTGRES_USER: newapi_test
+          POSTGRES_PASSWORD: database-test-only
+          POSTGRES_DB: newapi_test
+        ports: [5432:5432]
+        options: >-
+          --health-cmd="pg_isready -U newapi_test -d newapi_test"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      TEST_MYSQL_DSN: root:database-test-only@tcp(127.0.0.1:3306)/newapi_test?charset=utf8mb4&parseTime=true
+      TEST_POSTGRES_DSN: postgres://newapi_test:database-test-only@127.0.0.1:5432/newapi_test?sslmode=disable
+    steps:
+      - name: Checkout reviewed current branch source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+            pluginkit/go.sum
+      - name: Prepare released upstream and custom baselines
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          release=$(gh api repos/QuantumNous/new-api/releases/latest --jq .tag_name)
+          [[ "$release" =~ ^v[0-9][0-9A-Za-z._-]*$ ]]
+          git -c http.version=HTTP/1.1 fetch --no-tags https://github.com/QuantumNous/new-api.git "refs/tags/$release"
+          release_sha=$(git rev-parse FETCH_HEAD)
+          echo "Released upstream baseline: $release ($release_sha)"
+          mkdir -p "$RUNNER_TEMP/database-release" "$RUNNER_TEMP/database-custom-release"
+          git archive "$release_sha" | tar -x -C "$RUNNER_TEMP/database-release"
+          custom_sha=$(git rev-parse 'refs/tags/custom-v2026.11.21.1^{commit}')
+          test "$custom_sha" = e3fa32e202230c7a745e6cd51edfd7883bcbd8fd
+          echo "Released custom baseline: custom-v2026.11.21.1 ($custom_sha)"
+          git archive "$custom_sha" | tar -x -C "$RUNNER_TEMP/database-custom-release"
+      - name: Verify fresh databases, released upgrades and repeated startup
+        env:
+          TEST_DATABASE_RUN_ID: ci${{ github.run_id }}x${{ github.run_attempt }}
+        run: sh .github/scripts/check-databases.sh "$RUNNER_TEMP/database-release" "$RUNNER_TEMP/database-custom-release"
+      - name: Verify fixed group identifiers on all three databases
+        run: go test ./controller -run '^TestGroupRenameDatabaseMatrix$' -count=1 -v
+
+  published-image:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'cao258190/new-api'
+    name: Verify signed release image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: custom-v2026.12.02.1
+      RELEASE_SHA: 4a8fc3084c0c462f2214c1da45ff82b6cf05c75c
+      IMAGE: caozhihong123/new-api:custom-v2026.12.02.1
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out candidate source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+      - name: Verify signed immutable multi-architecture image
+        run: |
+          set -euo pipefail
+          digest=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          cosign verify --certificate-identity "https://github.com/cao258190/new-api/.github/workflows/docker-build.yml@refs/tags/$RELEASE_VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "caozhihong123/new-api@$digest" > "$RUNNER_TEMP/signatures.json"
+          docker buildx imagetools inspect --raw "$IMAGE" > "$RUNNER_TEMP/index.json"
+          DIGEST="$digest" python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          signatures = json.loads((root / 'signatures.json').read_text(encoding='utf-8'))
+          index = json.loads((root / 'index.json').read_text(encoding='utf-8'))
+          entries = [entry for entry in index['manifests'] if entry.get('platform', {}).get('os') == 'linux']
+          assert sorted(entry['platform']['architecture'] for entry in entries) == ['amd64', 'arm64']
+          digest = os.environ['DIGEST']
+          assert any(signature['critical']['image']['docker-manifest-digest'] == digest for signature in signatures)
+          print(json.dumps({'digest': digest, 'platforms': sorted(entry['platform']['architecture'] for entry in entries)}))
+          PY
+      - name: Start and inspect the release image
+        run: |
+          set -euo pipefail
+          docker pull --platform "$PLATFORM" "$IMAGE"
+          docker image inspect "$IMAGE" > "$RUNNER_TEMP/image.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          image = json.loads(Path(os.environ['RUNNER_TEMP'], 'image.json').read_text(encoding='utf-8'))[0]
+          assert image['Architecture'] == os.environ['ARCH']
+          assert image['Config']['Labels']['org.opencontainers.image.revision'] == os.environ['RELEASE_SHA']
+          assert image['Config']['Labels']['org.opencontainers.image.version'] == os.environ['RELEASE_VERSION']
+          PY
+          docker run -d --rm --name new-api-release-smoke -p 127.0.0.1::3000 \
+            -e SESSION_SECRET="$(openssl rand -hex 32)" -e CRYPTO_SECRET="$(openssl rand -hex 32)" "$IMAGE"
+          port=$(docker port new-api-release-smoke 3000/tcp | sed 's/.*://')
+          base="http://127.0.0.1:$port"
+          for attempt in $(seq 1 90); do
+            if curl -fsS "$base/api/status" > "$RUNNER_TEMP/status.json"; then
+              if jq -e --arg version "$RELEASE_VERSION" '.success and .data.version == $version' "$RUNNER_TEMP/status.json" >/dev/null; then
+                break
+              fi
+            fi
+            if [ "$attempt" -eq 90 ]; then docker logs --tail 100 new-api-release-smoke; exit 1; fi
+            sleep 2
+          done
+          python3 - "$base" <<'PY'
+          from html.parser import HTMLParser
+          import sys
+          from urllib.request import urlopen
+
+          class Assets(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.paths = set()
+              def handle_starttag(self, tag, attrs):
+                  fields = dict(attrs)
+                  path = fields.get('src') if tag == 'script' else fields.get('href') if tag == 'link' and fields.get('rel') == 'stylesheet' else None
+                  if path and path.startswith('/static/'):
+                      self.paths.add(path)
+
+          base = sys.argv[1]
+          pages = Assets()
+          for route in ('/', '/image-studio'):
+              with urlopen(base + route, timeout=15) as response:
+                  html = response.read().decode('utf-8')
+                  assert response.status == 200 and '<html' in html.lower()
+                  pages.feed(html)
+          assert any(path.endswith('.js') for path in pages.paths)
+          assert any(path.endswith('.css') for path in pages.paths)
+          for path in pages.paths:
+              with urlopen(base + path, timeout=15) as response:
+                  assert response.status == 200 and response.read(1)
+          print('status, home, image studio and frontend assets passed')
+          PY
+          docker inspect new-api-release-smoke --format '{{.RestartCount}}' | grep -qx 0
+          docker stop --time 5 new-api-release-smoke
+          docker image inspect "$IMAGE" --format '{{.Id}} {{.Architecture}}'
