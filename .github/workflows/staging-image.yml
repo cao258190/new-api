@@ -15,10 +15,10 @@ concurrency:
 # Reuse local frontend and accounting checks; verify affected Go paths on Linux.
 # Production publishing remains a separate, protected registry workflow.
 env:
-  SOURCE_SHA: 14a2ecdf961b9684f5109ab5f641a604ea28ea24
+  SOURCE_SHA: 4a8fc3084c0c462f2214c1da45ff82b6cf05c75c
   UPSTREAM_SHA: b6977863258161e6f8e3a574c39d55920a2034ac
-  RELEASE_VERSION: custom-v2026.12.02.2-rc.1
-  IMAGE_REF: new-api-staging:custom-v2026.12.02.2-rc.1
+  RELEASE_VERSION: custom-v2026.12.02.2-rc.2
+  IMAGE_REF: new-api-staging:custom-v2026.12.02.2-rc.2
 
 jobs:
   verify:
