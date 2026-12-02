@@ -236,4 +236,5 @@ func TestGetImageStudioRouteGroupsIncludesFreeGroupAndAuthorizedGroups(t *testin
 
 	assert.Equal(t, []string{ImageStudioFreeImageGroup, "default", "vip"}, groups)
 	assert.True(t, GroupInUserUsableGroups("default", ImageStudioFreeImageGroup))
+	assert.NotContains(t, GetUserUsableGroups(""), ImageStudioFreeImageGroup)
 }

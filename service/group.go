@@ -38,8 +38,10 @@ func GetUserUsableGroups(userGroup string) map[string]string {
 		if _, ok := groupsCopy[userGroup]; !ok {
 			groupsCopy[userGroup] = "User group"
 		}
+		groupsCopy[ImageStudioFreeImageGroup] = "Image Studio free quota"
+	} else {
+		delete(groupsCopy, ImageStudioFreeImageGroup)
 	}
-	groupsCopy[ImageStudioFreeImageGroup] = "Image Studio free quota"
 	return groupsCopy
 }
 

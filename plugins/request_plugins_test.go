@@ -81,7 +81,7 @@ func TestUsageRewritePlugin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config, err := plugin.ValidateConfig(json.RawMessage(tc.config))
 			require.NoError(t, err)
-			result, err := plugin.CallUsage(t.Context(), jsplugin.TransformContext{Config: config}, tc.input)
+			result, err := plugin.CallTokenUsage(t.Context(), jsplugin.TransformContext{Config: config}, tc.input)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, result.Usage)
 		})
