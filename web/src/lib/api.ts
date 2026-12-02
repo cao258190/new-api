@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 export {
   applyAuthBundle,
@@ -57,13 +58,32 @@ export async function getUserModels(): Promise<{
   return res.data
 }
 
+/** Fetch selectable group IDs and names without changing the legacy response keys. */
 export async function getUserGroups(): Promise<{
   success: boolean
   message?: string
-  data?: Record<string, { desc: string; ratio: number | string }>
+  data?: Record<
+    string,
+    { id?: string; name?: string; desc: string; ratio: number | string }
+  >
 }> {
   const res = await api.get('/api/user/self/groups')
+  if (res.data.success && res.data.data) {
+    const names: Record<string, string> = {}
+    for (const [id, info] of Object.entries(
+      res.data.data as Record<string, { name?: string }>
+    )) {
+      names[id] = info.name || id
+    }
+    useGroupNamesStore.getState().setNames(names)
+  }
   return res.data
+}
+
+/** Fetch names within the current account's visibility, including admin metadata. */
+export async function getGroupNames(): Promise<Record<string, string>> {
+  const res = await api.get('/api/user/self/group-names')
+  return requireServerSuccess(res.data).data as Record<string, string>
 }
 
 // ============================================================================

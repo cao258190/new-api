@@ -22,6 +22,7 @@ import type { PermissionCatalog } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import type { CustomOAuthBinding } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import type {
   User,
@@ -201,11 +202,14 @@ export async function resetUserTwoFA(
   return res.data
 }
 
-/**
- * Get all available groups
- */
-export async function getGroups(): Promise<ApiResponse<string[]>> {
+/** Fetch permanent IDs and share the current names with group displays. */
+export async function getGroups(): Promise<
+  ApiResponse<string[]> & { group_names?: Record<string, string> }
+> {
   const res = await api.get('/api/group/')
+  if (res.data.success && res.data.group_names) {
+    useGroupNamesStore.getState().setNames(res.data.group_names)
+  }
   return res.data
 }
 

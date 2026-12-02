@@ -166,7 +166,7 @@ export function ApiKeysMutateDrawer({
     () =>
       Object.entries(groupsData?.data || {}).map(([key, info]) => ({
         value: key,
-        label: key,
+        label: info.name || key,
         desc: info.desc ? translateServerText(t, info.desc) : key,
         ratio: info.ratio,
       })),
