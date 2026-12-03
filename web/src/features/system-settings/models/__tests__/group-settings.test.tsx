@@ -81,7 +81,7 @@ function Fixture(props: {
 }
 
 describe('group settings workspace', () => {
-  it('renames a group without changing its ID, prices or automatic routing', async () => {
+  it('hides group IDs while renaming without changing prices or automatic routing', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn(async (_values: typeof defaults) => {})
     render(<Fixture onSave={onSave} />)
@@ -108,12 +108,12 @@ describe('group settings workspace', () => {
       JSON.parse(defaults.TopupGroupRatio)
     )
     expect(saved.AutoGroups).toBe(defaults.AutoGroups)
-    expect(screen.getByRole('textbox', { name: 'Group ID vip' })).toHaveValue(
-      'vip'
-    )
     expect(
-      screen.getByRole('textbox', { name: 'Group ID vip' })
-    ).toHaveAttribute('readonly')
+      screen.queryByRole('columnheader', { name: 'Group ID' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('textbox', { name: 'Group ID vip' })
+    ).not.toBeInTheDocument()
   })
 
   it('filters by description and clears search without discarding edits', async () => {

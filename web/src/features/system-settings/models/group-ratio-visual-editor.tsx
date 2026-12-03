@@ -692,18 +692,6 @@ function GroupPricingTable({
             }
             columns={[
               {
-                id: 'group-id',
-                header: t('Group ID'),
-                className: 'min-w-40',
-                cell: (row) => (
-                  <Input
-                    value={row.groupId}
-                    readOnly
-                    aria-label={t('Group ID {{id}}', { id: row.groupId })}
-                  />
-                ),
-              },
-              {
                 id: 'group',
                 header: t('Group name'),
                 className: 'min-w-40',
