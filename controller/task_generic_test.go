@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -184,6 +186,93 @@ func TestDashboardTaskArtifactsReturnsLegacyCapabilityWithoutUpstreamURL(t *test
 	))
 	assert.NotContains(t, recorder.Body.String(), "upstream.invalid")
 	assert.NotContains(t, recorder.Body.String(), "signature=secret")
+}
+
+func TestDashboardTaskArtifactsReturnsStoredImages(t *testing.T) {
+	task := setupGenericTaskTest(t)
+	previousSecret, previousAddress := common.CryptoSecret, system_setting.TaskPublicAddress
+	common.CryptoSecret, system_setting.TaskPublicAddress = "image-preview-test-secret", "https://gateway.example/media"
+	t.Cleanup(func() {
+		common.CryptoSecret, system_setting.TaskPublicAddress = previousSecret, previousAddress
+	})
+	t.Setenv("IMAGE_TASK_DATA_DIR", t.TempDir())
+	task.TaskID = "task_" + strings.Repeat("a", 32)
+	task.Platform = model.ImageTaskPlatform
+	task.PrivateData.Execution = &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "gpt-image"}}
+	result := imageTaskStoredResult{
+		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Lease:     strings.Repeat("A", 26),
+		Images:    []imageTaskArtifact{{MediaType: "image/png", RevisedPrompt: "private prompt"}, {MediaType: "image/webp"}},
+	}
+	task.SetData(result)
+	require.NoError(t, model.DB.Save(task).Error)
+	file := imageTaskResultPath(task.TaskID, result.Lease, 0)
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(file, png, 0600))
+
+	preview := func(userID, role int) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Set("id", userID)
+		c.Set("role", role)
+		c.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/task/"+task.TaskID+"/artifacts", nil)
+		GetDashboardTaskArtifacts(c)
+		return recorder
+	}
+	denied := preview(task.UserId+1, common.RoleCommonUser)
+	assert.Equal(t, http.StatusNotFound, denied.Code)
+	assert.NotContains(t, denied.Body.String(), "access=")
+	owner := preview(task.UserId, common.RoleCommonUser)
+	require.Equal(t, http.StatusOK, owner.Code, owner.Body.String())
+	assert.Equal(t, "private, no-store", owner.Header().Get("Cache-Control"))
+	assert.NotContains(t, owner.Body.String(), "private prompt")
+	admin := preview(task.UserId+1, common.RoleAdminUser)
+	require.Equal(t, http.StatusOK, admin.Code)
+	assert.JSONEq(t, owner.Body.String(), admin.Body.String())
+	var response struct {
+		Data struct {
+			Artifacts []taskArtifactResponse `json:"artifacts"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(owner.Body.Bytes(), &response))
+	items := response.Data.Artifacts
+	require.Len(t, items, 2)
+	assert.Equal(t, "image", items[0].Type)
+	assert.Equal(t, "image/png", items[0].MimeType)
+	assert.Equal(t, "image/webp", items[1].MimeType)
+	assert.NotEqual(t, items[0].Key, items[1].Key)
+	assert.True(t, strings.HasPrefix(items[0].ContentURL, "https://gateway.example/media"+imageTaskPath+"/"+task.TaskID+"/content/0?access="))
+	assert.True(t, strings.HasPrefix(items[1].ContentURL, "https://gateway.example/media"+imageTaskPath+"/"+task.TaskID+"/content/1?access="))
+
+	// The same signed link downloads the stored bytes without a session or API key.
+	router := gin.New()
+	router.GET(imageTaskPath+"/:task_id/content/:index", middleware.ImageTaskContentAuth(), ImageTaskContent)
+	download := func(path string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		return recorder
+	}
+	path := strings.TrimPrefix(items[0].ContentURL, "https://gateway.example/media")
+	fileResponse := download(path)
+	require.Equal(t, http.StatusOK, fileResponse.Code)
+	assert.Equal(t, png, fileResponse.Body.Bytes())
+	assert.Equal(t, http.StatusNotFound, download(strings.Replace(path, "/content/0?", "/content/1?", 1)).Code)
+	system_setting.TaskPublicAddress = ""
+	defaultAddress := preview(task.UserId, common.RoleCommonUser)
+	require.Equal(t, http.StatusOK, defaultAddress.Code)
+	assert.Contains(t, defaultAddress.Body.String(), path)
+
+	result.ExpiresAt = time.Now().Add(-time.Minute).Unix()
+	task.SetData(result)
+	require.NoError(t, model.DB.Save(task).Error)
+	expired := preview(task.UserId, common.RoleCommonUser)
+	require.Equal(t, http.StatusOK, expired.Code)
+	require.NoError(t, common.Unmarshal(expired.Body.Bytes(), &response))
+	assert.Empty(t, response.Data.Artifacts)
+	assert.Equal(t, http.StatusGone, download(path).Code)
 }
 
 // Task lists no longer carry the persisted snapshot, so the dashboard reads a

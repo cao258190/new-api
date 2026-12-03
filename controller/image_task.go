@@ -234,6 +234,44 @@ type imageTaskStoredResult struct {
 	Images    []imageTaskArtifact `json:"images"`
 }
 
+// projectImageTaskArtifacts shares the host's stored image links between the
+// task API and the dashboard. An expired image never gets a download link.
+func projectImageTaskArtifacts(task *model.Task, now int64) (imageTaskStoredResult, []taskArtifactResponse, error) {
+	var result imageTaskStoredResult
+	if task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() {
+		return result, []taskArtifactResponse{}, nil
+	}
+	if err := common.Unmarshal(task.Data, &result); err != nil {
+		return result, nil, err
+	}
+	if result.ExpiresAt <= now {
+		return result, []taskArtifactResponse{}, nil
+	}
+	if !imageTaskIDValid(task.TaskID) || len(result.Images) > kitdto.MaxImageN {
+		return result, nil, errors.New("invalid stored image result")
+	}
+	contentBase := strings.TrimSpace(system_setting.TaskPublicAddress)
+	if service.ValidateTaskArtifactBaseURL(contentBase) != nil {
+		contentBase = ""
+	}
+	contentPath := strings.TrimRight(contentBase, "/") + imageTaskPath + "/" + task.TaskID + "/content/"
+	items := make([]taskArtifactResponse, len(result.Images))
+	for i, image := range result.Images {
+		index := strconv.Itoa(i)
+		access, err := service.IssueTaskArtifactAccess(task.TaskID, service.ImageTaskArtifactKeyPrefix+index)
+		if err != nil {
+			return result, nil, err
+		}
+		items[i] = taskArtifactResponse{
+			Key:        "image-" + strconv.Itoa(i+1),
+			Type:       "image",
+			MimeType:   image.MediaType,
+			ContentURL: contentPath + index + "?" + service.TaskArtifactAccessQueryParameter + "=" + access,
+		}
+	}
+	return result, items, nil
+}
+
 func loadOwnedImageTask(c *gin.Context, id string) *model.Task {
 	c.Header("Cache-Control", "private, no-store")
 	if !imageTaskIDValid(id) {
@@ -265,35 +303,24 @@ func writeImageTask(c *gin.Context, status int, id string) {
 		"status": task.Status.ToVideoStatus(), "created_at": task.CreatedAt, "poll_url": pollURL}
 	switch task.Status {
 	case model.TaskStatusSuccess:
-		var result imageTaskStoredResult
-		if common.Unmarshal(task.Data, &result) != nil {
+		now := time.Now().Unix()
+		result, artifacts, err := projectImageTaskArtifacts(task, now)
+		if err != nil {
 			respondPluginProtocolError(c, http.StatusInternalServerError, "task_result_unavailable", "Image task result is unavailable")
 			return
 		}
 		body["expires_at"] = result.ExpiresAt
-		if result.ExpiresAt <= time.Now().Unix() {
+		if result.ExpiresAt <= now {
 			body["status"] = "expired"
 			break
 		}
-		contentBase := strings.TrimSpace(system_setting.TaskPublicAddress)
-		if service.ValidateTaskArtifactBaseURL(contentBase) != nil {
-			contentBase = ""
-		}
-		contentPath := strings.TrimRight(contentBase, "/") + pollURL + "/content/"
-		images := make([]gin.H, 0, len(result.Images))
-		for i, image := range result.Images {
-			index := strconv.Itoa(i)
-			access, err := service.IssueTaskArtifactAccess(id, service.ImageTaskArtifactKeyPrefix+index)
-			if err != nil {
-				respondPluginProtocolError(c, http.StatusInternalServerError, "task_result_unavailable", "Image task result is unavailable")
-				return
+		images := make([]gin.H, len(artifacts))
+		for i, artifact := range artifacts {
+			entry := gin.H{"url": artifact.ContentURL, "media_type": artifact.MimeType}
+			if revised := result.Images[i].RevisedPrompt; revised != "" {
+				entry["revised_prompt"] = revised
 			}
-			contentURL := contentPath + index + "?" + service.TaskArtifactAccessQueryParameter + "=" + access
-			entry := gin.H{"url": contentURL, "media_type": image.MediaType}
-			if image.RevisedPrompt != "" {
-				entry["revised_prompt"] = image.RevisedPrompt
-			}
-			images = append(images, entry)
+			images[i] = entry
 		}
 		body["data"] = images
 		body["completed_at"] = task.FinishTime

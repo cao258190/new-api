@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
@@ -93,24 +94,34 @@ func GetDashboardTaskArtifacts(c *gin.Context) {
 
 func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 	c.Header("Cache-Control", "private, no-store")
-	artifacts, err := projectTaskArtifacts(task)
-	if err != nil {
-		writeTaskArtifactProjectionError(c, err)
-		return
-	}
-	items := make([]taskArtifactResponse, 0, len(artifacts))
-	for _, artifact := range artifacts {
-		contentURL, buildErr := service.BuildTaskArtifactContentURL(task.TaskID, artifact.Key)
-		if buildErr != nil {
-			writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
+	var items []taskArtifactResponse
+	if task.Platform == model.ImageTaskPlatform {
+		_, images, err := projectImageTaskArtifacts(task, time.Now().Unix())
+		if err != nil {
+			writeTaskArtifactError(c, http.StatusInternalServerError, "task_result_unavailable", "Image task result is unavailable")
 			return
 		}
-		items = append(items, taskArtifactResponse{
-			Key:        artifact.Key,
-			Type:       artifact.Type,
-			MimeType:   artifact.MimeType,
-			ContentURL: contentURL,
-		})
+		items = images
+	} else {
+		artifacts, err := projectTaskArtifacts(task)
+		if err != nil {
+			writeTaskArtifactProjectionError(c, err)
+			return
+		}
+		items = make([]taskArtifactResponse, 0, len(artifacts))
+		for _, artifact := range artifacts {
+			contentURL, buildErr := service.BuildTaskArtifactContentURL(task.TaskID, artifact.Key)
+			if buildErr != nil {
+				writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
+				return
+			}
+			items = append(items, taskArtifactResponse{
+				Key:        artifact.Key,
+				Type:       artifact.Type,
+				MimeType:   artifact.MimeType,
+				ContentURL: contentURL,
+			})
+		}
 	}
 	response := gin.H{"task_id": task.TaskID, "artifacts": items}
 	if dashboard && task.Status == model.TaskStatusSuccess && task.Platform == constant.TaskPlatformSuno {

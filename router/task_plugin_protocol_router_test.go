@@ -164,6 +164,9 @@ func TestImageTaskProtocol(t *testing.T) {
 		}, 8*time.Second, 50*time.Millisecond)
 	}
 	await(location, "completed")
+	completedAt := gjson.GetBytes(taskResult, "completed_at").Int()
+	expiresAt := gjson.GetBytes(taskResult, "expires_at").Int()
+	assert.Equal(t, int64(12*time.Hour/time.Second), expiresAt-completedAt)
 	imageURL, err := url.Parse(gjson.GetBytes(taskResult, "data.0.url").String())
 	require.NoError(t, err)
 	assert.Equal(t, h.gateway.URL, imageURL.Scheme+"://"+imageURL.Host)

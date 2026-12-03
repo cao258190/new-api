@@ -324,7 +324,7 @@ func renderImageTaskFiles(ctx context.Context, plugin *jsplugin.LoadedPlugin, re
 	if len(images) == 0 || len(images) > kitdto.MaxImageN {
 		return errors.New("invalid image data")
 	}
-	expiresAt := time.Now().Add(24 * time.Hour).Unix()
+	expiresAt := time.Unix(task.FinishTime, 0).Add(12 * time.Hour).Unix()
 	stored := imageTaskStoredResult{ExpiresAt: expiresAt, Lease: job.LeaseOwner, Images: make([]imageTaskArtifact, 0, len(images))}
 	budget := imageTaskByteLimit()
 	for _, image := range images {
