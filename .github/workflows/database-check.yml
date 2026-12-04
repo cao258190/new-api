@@ -76,6 +76,10 @@ jobs:
           echo "Custom released baseline: $custom_release ($custom_sha)"
           mkdir -p "$RUNNER_TEMP/database-custom-release"
           git archive "$custom_sha" | tar -x -C "$RUNNER_TEMP/database-custom-release"
+          # This released fixture predates image jobs and compiles against both
+          # upstream and custom baselines. Candidate verification stays current.
+          git show e3fa32e202230c7a745e6cd51edfd7883bcbd8fd:model/database_migration_test.go > "$RUNNER_TEMP/baseline-migration-fixture.go"
+          echo "BASELINE_MIGRATION_FIXTURE=$RUNNER_TEMP/baseline-migration-fixture.go" >> "$GITHUB_ENV"
 
       - name: Check real databases, released upgrades, and restart idempotency
         env:
