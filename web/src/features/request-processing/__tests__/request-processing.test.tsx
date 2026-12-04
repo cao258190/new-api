@@ -33,6 +33,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { TaskPluginOption } from '@/features/channels/api'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { api } from '@/lib/api'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import { RequestProcessing } from '..'
 
@@ -169,6 +170,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useGroupNamesStore.setState({ names: {} })
   cleanup()
   client.clear()
   vi.restoreAllMocks()
@@ -215,6 +217,24 @@ async function openNewInstance() {
   )
   return { user, dialog: screen.getByRole('dialog') }
 }
+
+test('shows group names in instance scope and retains IDs when toggling the instance', async () => {
+  useGroupNamesStore.getState().setNames({ vip: '高级分组', svip: '专用分组' })
+  const save = mockSave()
+  const user = userEvent.setup()
+  renderInstances()
+  const name = await screen.findByText('VIP filter')
+  const row = name.closest('tr')
+  if (!row) throw new Error('Expected an instance row')
+  expect(row).toHaveTextContent('高级分组, 专用分组')
+  await user.click(within(row).getByRole('switch'))
+  await waitFor(() => expect(save).toHaveBeenCalled())
+  expect(save.mock.calls[0][1]).toMatchObject({
+    instances: expect.arrayContaining([
+      expect.objectContaining({ groups: ['vip', 'svip'] }),
+    ]),
+  })
+})
 
 test('the page shows its title and each instance in order with its scope and plugin', async () => {
   renderInstances()

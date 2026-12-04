@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { getSuccessRateColor } from '@/features/performance-metrics/lib/format'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
@@ -98,6 +99,7 @@ export function LatencyTrendChart(props: {
   className?: string
 }) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
   const { resolvedTheme, themeReady } = useChartTheme()
   const { textColor, gridColor } = getChartThemeTokens(resolvedTheme)
 
@@ -124,6 +126,15 @@ export function LatencyTrendChart(props: {
       },
       legends: { visible: false },
       tooltip: {
+        dimension: {
+          title: { value: (d: { time: string }) => d.time },
+          content: [
+            {
+              key: (d: { group: string }) => groupLabel(d.group),
+              value: (d: { ttft: number }) => `${Math.round(d.ttft)} ms`,
+            },
+          ],
+        },
         mark: {
           title: { value: (d: { time: string }) => d.time },
           content: [
@@ -155,7 +166,7 @@ export function LatencyTrendChart(props: {
         },
       ],
     }
-  }, [gridColor, props.series, t, textColor])
+  }, [gridColor, groupLabel, props.series, t, textColor])
 
   if (props.series.length === 0) {
     return (
@@ -324,6 +335,7 @@ export function ThroughputBarChart(props: {
   className?: string
 }) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
   const { resolvedTheme, themeReady } = useChartTheme()
   const { textColor, gridColor } = getChartThemeTokens(resolvedTheme)
   const { customization } = useThemeCustomization()
@@ -360,7 +372,10 @@ export function ThroughputBarChart(props: {
       axes: [
         {
           orient: 'left',
-          label: { style: { fill: textColor, fontSize: 10 } },
+          label: {
+            formatMethod: (value: string | number) => groupLabel(String(value)),
+            style: { fill: textColor, fontSize: 10 },
+          },
           tick: { visible: false },
         },
         {
@@ -373,8 +388,18 @@ export function ThroughputBarChart(props: {
         },
       ],
       tooltip: {
+        dimension: {
+          title: { value: (d: { group: string }) => groupLabel(d.group) },
+          content: [
+            {
+              key: t('Throughput'),
+              value: (d: { throughput_tps: number }) =>
+                `${d.throughput_tps.toFixed(1)} t/s`,
+            },
+          ],
+        },
         mark: {
-          title: { value: (d: { group: string }) => d.group },
+          title: { value: (d: { group: string }) => groupLabel(d.group) },
           content: [
             {
               key: t('Throughput'),
@@ -385,7 +410,7 @@ export function ThroughputBarChart(props: {
         },
       },
     }
-  }, [barRadius, filtered, gridColor, t, textColor])
+  }, [barRadius, filtered, gridColor, groupLabel, t, textColor])
 
   if (filtered.length === 0) {
     return null

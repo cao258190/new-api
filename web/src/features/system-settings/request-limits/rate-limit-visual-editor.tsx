@@ -24,6 +24,7 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useGroupLabel } from '@/hooks/use-group-label'
 
 import { safeJsonParseWithValidation } from '../utils/json-parser'
 import { isObjectRecord } from '../utils/json-validators'
@@ -41,6 +42,7 @@ export function RateLimitVisualEditor({
   onChange,
 }: RateLimitVisualEditorProps) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
   const [searchText, setSearchText] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editData, setEditData] = useState<RateLimitEntry | null>(null)
@@ -77,10 +79,12 @@ export function RateLimitVisualEditor({
   const filteredRateLimits = useMemo(() => {
     if (!searchText) return rateLimits
     const lowerSearch = searchText.toLowerCase()
-    return rateLimits.filter((limit) =>
-      limit.groupName.toLowerCase().includes(lowerSearch)
+    return rateLimits.filter(
+      (limit) =>
+        groupLabel(limit.groupName).toLowerCase().includes(lowerSearch) ||
+        limit.groupName.toLowerCase().includes(lowerSearch)
     )
-  }, [rateLimits, searchText])
+  }, [rateLimits, searchText, groupLabel])
 
   const handleSave = (data: RateLimitEntryData) => {
     const parsed = safeJsonParseWithValidation<Record<string, unknown>>(value, {
@@ -153,7 +157,7 @@ export function RateLimitVisualEditor({
             id: 'group',
             header: t('Group Name'),
             cellClassName: 'font-medium',
-            cell: (limit) => limit.groupName,
+            cell: (limit) => groupLabel(limit.groupName),
           },
           {
             id: 'max-requests',

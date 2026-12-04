@@ -6,7 +6,7 @@ it under the terms of the GNU Affero General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
-import { api } from '@/lib/api'
+import { api, getUserGroups } from '@/lib/api'
 import {
   getServerErrorSources,
   getServerErrorStatus,
@@ -87,15 +87,18 @@ export async function getImageModels(
 
 /** Load the group list used by the shared group selector. */
 export async function getImageGroups(): Promise<ImageStudioGroupOption[]> {
-  const response = await api.get('/api/user/self/groups')
-  requireServerSuccess(response.data)
-  const data = response.data?.data
+  const response = await getUserGroups()
+  requireServerSuccess(response)
+  const data = response.data
   if (!data || typeof data !== 'object' || Array.isArray(data)) return []
 
   return Object.entries(
-    data as Record<string, { desc?: string; ratio?: number | string }>
+    data as Record<
+      string,
+      { name?: string; desc?: string; ratio?: number | string }
+    >
   ).map(([value, info]) => ({
-    label: value,
+    label: info?.name || value,
     value,
     ratio: info?.ratio ?? 1,
     desc: info?.desc,

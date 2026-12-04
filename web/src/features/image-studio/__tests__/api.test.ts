@@ -10,8 +10,10 @@ import { AxiosError, AxiosHeaders } from 'axios'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import {
+  getImageGroups,
   getImageModels,
   parseImageTask,
   requestImages,
@@ -52,9 +54,38 @@ function httpError(
   })
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  useGroupNamesStore.setState({ names: {} })
+})
 
 describe('image studio API', () => {
+  test('shows group names while keeping IDs for selection and generation requests', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          g_image: { name: '图片专用', desc: 'Image models', ratio: 2 },
+          legacy: { desc: '', ratio: 1 },
+        },
+      },
+    })
+    const groups = await getImageGroups()
+    expect(groups).toEqual([
+      { label: '图片专用', value: 'g_image', desc: 'Image models', ratio: 2 },
+      { label: 'legacy', value: 'legacy', desc: '', ratio: 1 },
+    ])
+    expect(useGroupNamesStore.getState().names.g_image).toBe('图片专用')
+
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { id: 'task-1' } })
+    await submitImageTask({ ...params, group: groups[0].value }, 'generate')
+    expect(post.mock.calls[0]?.[2]).toMatchObject({
+      params: { group: 'g_image' },
+    })
+  })
+
   test('filters group models to GPT Image names', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: ['gpt-image-1', 'dall-e-3', 'gpt-4o'] },

@@ -56,6 +56,7 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -306,7 +307,11 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
   )
 }
 
-function CatalogPillList(props: { items: string[] }) {
+function CatalogPillList(props: {
+  items: string[]
+  /** Format visible labels while retaining the original item keys. */
+  getLabel?: (item: string) => string
+}) {
   return (
     <div className='flex min-w-0 flex-wrap gap-1.5'>
       {props.items.map((item) => (
@@ -314,7 +319,7 @@ function CatalogPillList(props: { items: string[] }) {
           key={item}
           className='bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs font-medium'
         >
-          {item}
+          {props.getLabel?.(item) ?? item}
         </span>
       ))}
     </div>
@@ -521,6 +526,7 @@ function ModelBackendSignalsSection(props: { model: PricingModel }) {
 
 function ModelBackendProviderSection(props: { model: PricingModel }) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
   const model = props.model
   const groups = normalizeCatalogItems(model.enable_groups)
   const endpoints = normalizeCatalogItems(model.supported_endpoint_types)
@@ -544,7 +550,7 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
   if (groups.length > 0) {
     cells.push(
       <CatalogInfoCell key='groups' label={t('Groups')}>
-        <CatalogPillList items={groups} />
+        <CatalogPillList items={groups} getLabel={groupLabel} />
       </CatalogInfoCell>
     )
   }

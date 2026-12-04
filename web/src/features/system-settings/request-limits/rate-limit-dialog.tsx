@@ -24,6 +24,7 @@ import * as z from 'zod'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
@@ -34,6 +35,8 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { useGroupLabel } from '@/hooks/use-group-label'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 const rateLimitDialogSchema = z.object({
   groupName: z.string().min(1, 'Group name is required'),
@@ -71,6 +74,8 @@ export function RateLimitDialog({
   editData,
 }: RateLimitDialogProps) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
+  const names = useGroupNamesStore((state) => state.names)
   const isEditMode = !!editData
 
   const form = useForm<RateLimitDialogFormValues>({
@@ -141,11 +146,24 @@ export function RateLimitDialog({
               <FormItem>
                 <FormLabel>{t('Group Name')}</FormLabel>
                 <FormControl>
-                  <Input
-                    placeholder={t('e.g., default, vip, premium')}
-                    {...field}
-                    disabled={isEditMode}
-                  />
+                  {isEditMode ? (
+                    <Input
+                      {...field}
+                      value={groupLabel(field.value)}
+                      disabled
+                    />
+                  ) : (
+                    <Combobox
+                      {...field}
+                      options={Object.keys(names).map((id) => ({
+                        value: id,
+                        label: groupLabel(id),
+                      }))}
+                      onValueChange={(value) => field.onChange(value ?? '')}
+                      placeholder={t('e.g., default, vip, premium')}
+                      allowCustomValue
+                    />
+                  )}
                 </FormControl>
                 <FormDescription>
                   {isEditMode

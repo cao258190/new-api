@@ -55,6 +55,7 @@ import {
   REQUEST_PLUGIN_OPTIONS_QUERY_KEY,
 } from '@/features/task-plugins/lib/request-plugins'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import {
   getServerErrorMessage,
   requireServerSuccess,
@@ -66,6 +67,7 @@ import {
  */
 export function RequestProcessing() {
   const { t, i18n } = useTranslation()
+  const groupLabel = useGroupLabel()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState<RequestPluginInstance | 'new' | null>(
     null
@@ -167,7 +169,7 @@ export function RequestProcessing() {
               let scope = t('Channels only')
               if (instance.global) scope = t('All requests')
               else if (instance.groups.length) {
-                scope = instance.groups.join(', ')
+                scope = instance.groups.map(groupLabel).join(', ')
               }
               const needsReview = pluginScopeNeedsReview(instance, plugin)
               return (

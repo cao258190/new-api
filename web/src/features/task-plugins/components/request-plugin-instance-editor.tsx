@@ -43,6 +43,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import type { TaskPluginOption } from '@/features/channels/api'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveLocalizedText } from '@/lib/localized-text'
 import { resolveModelProvider } from '@/lib/model-provider'
@@ -199,6 +200,7 @@ export function RequestPluginInstanceEditor(
 }
 
 function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
+  const groupLabel = useGroupLabel()
   const { t, i18n } = useTranslation()
   const formId = useId()
   const [pluginKey, setPluginKey] = useState(props.instance?.plugin ?? '')
@@ -510,7 +512,7 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
                 id={`${formId}-groups`}
                 options={props.groups.map((group) => ({
                   value: group,
-                  label: group,
+                  label: groupLabel(group),
                 }))}
                 selected={groups}
                 onChange={setGroups}

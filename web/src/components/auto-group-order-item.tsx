@@ -86,10 +86,7 @@ export function AutoGroupOrderItem(props: AutoGroupOrderItemProps) {
       </Button>
       {props.leading}
       <div className='flex min-w-0 flex-1 flex-wrap items-center gap-2'>
-        <span
-          className='min-w-0 truncate text-sm font-medium'
-          title={props.group}
-        >
+        <span className='min-w-0 truncate text-sm font-medium' title={name}>
           {name}
         </span>
         {props.children}

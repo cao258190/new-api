@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -45,6 +46,7 @@ interface Props {
 
 export function CacheStatsDialog(props: Props) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
   const [loading, setLoading] = useState(false)
   const [stats, setStats] = useState<Record<string, unknown> | null>(null)
   const seqRef = useRef(0)
@@ -94,7 +96,9 @@ export function CacheStatsDialog(props: Props) {
     if (s.using_group || props.target?.using_group) {
       data.push({
         key: t('Group'),
-        value: (s.using_group || props.target?.using_group || '') as string,
+        value: groupLabel(
+          String(s.using_group || props.target?.using_group || '')
+        ),
       })
     }
     if (props.target?.key_hint) {
@@ -139,7 +143,7 @@ export function CacheStatsDialog(props: Props) {
     if (totalTokens > 0) data.push({ key: 'Total tokens', value: totalTokens })
 
     return data
-  }, [stats, props.target, t])
+  }, [stats, props.target, t, groupLabel])
 
   return (
     <Dialog

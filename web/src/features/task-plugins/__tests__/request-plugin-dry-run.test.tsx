@@ -29,6 +29,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import type { TaskPluginOption } from '@/features/channels/api'
 import { api } from '@/lib/api'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import { RequestPluginDryRunDialog } from '../components/request-plugin-dry-run-dialog'
 import type { RequestPluginDryRunResult, RequestPluginInstance } from '../types'
@@ -60,6 +61,7 @@ const plugins: TaskPluginOption[] = [
 
 let client: QueryClient
 afterEach(() => {
+  useGroupNamesStore.setState({ names: {} })
   cleanup()
   client.clear()
   vi.restoreAllMocks()
@@ -89,6 +91,23 @@ function renderDryRun(
   )
   return { post, user: userEvent.setup() }
 }
+
+test('selects a named group and sends its ID in the dry run', async () => {
+  useGroupNamesStore.getState().setNames({ vip: '高级分组' })
+  const { post, user } = renderDryRun({
+    rejected: null,
+    failed: null,
+    steps: [],
+    body: {},
+  })
+  await user.click(screen.getByRole('combobox', { name: 'Group' }))
+  await user.click(screen.getByRole('option', { name: '高级分组' }))
+  expect(screen.getByRole('combobox', { name: 'Group' })).toHaveValue(
+    '高级分组'
+  )
+  await user.click(screen.getByRole('button', { name: 'Run' }))
+  expect(post.mock.calls[0]?.[1]).toMatchObject({ group: 'vip' })
+})
 
 test('saved usage instances receive the sample and show the same validated counts in the comparison', async () => {
   const usage = {
