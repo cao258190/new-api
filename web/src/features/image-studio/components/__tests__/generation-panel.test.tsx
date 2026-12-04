@@ -14,6 +14,7 @@ import { describe, expect, test, vi } from 'vitest'
 import type { ImageStudioParams } from '../../types'
 import { GenerationPanel } from '../generation-panel'
 import { ImageSettingsDialog } from '../image-settings-dialog'
+import { QuickImageOptions } from '../quick-image-options'
 
 const params: ImageStudioParams = {
   model: 'gpt-image-1',
@@ -210,6 +211,54 @@ describe('image studio generation panel', () => {
     })
     expect(props.onParamChange).toHaveBeenCalledWith('quality', 'high')
   })
+
+  test.each([
+    { group: 'Aspect ratio', initial: '1:1', next: '3:2' },
+    { group: 'Images', initial: '×1', next: '×2' },
+  ])(
+    'keeps the selected quick $group choice visibly highlighted when changing options',
+    async ({ group, initial, next }) => {
+      const user = userEvent.setup()
+
+      function Options() {
+        const [current, setCurrent] = useState(params)
+        return (
+          <QuickImageOptions
+            onParamChange={(field, value) => {
+              setCurrent((previous) => ({ ...previous, [field]: value }))
+            }}
+            params={current}
+          />
+        )
+      }
+
+      render(<Options />)
+      const options = within(screen.getByRole('group', { name: group }))
+      const previous = options.getByRole('button', {
+        name: initial,
+        pressed: true,
+      })
+      expect(previous).toHaveClass(
+        'aria-pressed:bg-primary/15',
+        'aria-pressed:inset-ring-primary'
+      )
+
+      const selected = options.getByRole('button', {
+        name: next,
+        pressed: false,
+      })
+      await user.click(selected)
+
+      expect(previous).toHaveAttribute('aria-pressed', 'false')
+      expect(selected).toHaveClass(
+        'aria-pressed:bg-primary/15',
+        'aria-pressed:inset-ring-primary'
+      )
+      expect(options.getAllByRole('button', { pressed: true })).toEqual([
+        selected,
+      ])
+    }
+  )
 
   test('text-to-image generation does not require a mode selection or upload', () => {
     const onGenerate = vi.fn()

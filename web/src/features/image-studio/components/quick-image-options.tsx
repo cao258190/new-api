@@ -70,7 +70,11 @@ export function QuickImageOptions(props: QuickImageOptionsProps) {
         variant='outline'
       >
         {QUICK_RATIOS.map((option) => (
-          <ToggleGroupItem key={option.value} value={option.value}>
+          <ToggleGroupItem
+            key={option.value}
+            className='aria-pressed:bg-primary/15 aria-pressed:text-foreground aria-pressed:inset-ring-primary aria-pressed:hover:bg-primary/25 aria-pressed:font-semibold aria-pressed:inset-ring-1'
+            value={option.value}
+          >
             <span
               aria-hidden='true'
               className='inline-block rounded-[2px] border-[1.5px] border-current'
@@ -93,7 +97,11 @@ export function QuickImageOptions(props: QuickImageOptionsProps) {
         variant='outline'
       >
         {QUICK_COUNTS.map((count) => (
-          <ToggleGroupItem key={count} value={String(count)}>
+          <ToggleGroupItem
+            key={count}
+            className='aria-pressed:bg-primary/15 aria-pressed:text-foreground aria-pressed:inset-ring-primary aria-pressed:hover:bg-primary/25 aria-pressed:font-semibold aria-pressed:inset-ring-1'
+            value={String(count)}
+          >
             ×{formatNumber(count, locale)}
           </ToggleGroupItem>
         ))}
