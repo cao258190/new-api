@@ -21,6 +21,9 @@ For commercial licensing, please contact support@quantumnous.com
 export type HostProtocolEndpoint = {
   method: string
   path: string
+  operation?: 'task-status' | 'download-image' | 'image-headers'
+  /** Access required by the endpoint when called from outside the dashboard. */
+  access?: 'api-key' | 'signed-url'
   /**
    * Whether this endpoint is the mode-bearing create call. `supports` gates the
    * accepted request forms of the create endpoint only; retrieval of an already
@@ -31,9 +34,8 @@ export type HostProtocolEndpoint = {
 
 /**
  * The endpoints each host protocol serves, mirroring `hostProtocols` in
- * `pkg/jsplugin/routing.go`. The table is frozen under `apiVersion: 1`, so it is
- * mapped client-side rather than fetched: a plugin's `meta.protocols` claim
- * carries only the protocol name, and the gateway derives these paths from it.
+ * `pluginkit/routing.go`. The gateway derives paths from the protocol name
+ * declared in the plugin's `meta.protocols`.
  * Colon path params are written in `{brace}` form to match the public docs.
  */
 export const HOST_PROTOCOL_ENDPOINTS: Record<string, HostProtocolEndpoint[]> = {
@@ -51,5 +53,26 @@ export const HOST_PROTOCOL_ENDPOINTS: Record<string, HostProtocolEndpoint[]> = {
   openai_image: [
     { method: 'POST', path: '/v1/images/generations' },
     { method: 'POST', path: '/v1/images/edits' },
+  ],
+  image_tasks: [
+    { method: 'POST', path: '/v1/images/tasks', access: 'api-key' },
+    {
+      method: 'GET',
+      path: '/v1/images/tasks/{task_id}',
+      operation: 'task-status',
+      access: 'api-key',
+    },
+    {
+      method: 'GET',
+      path: '/v1/images/tasks/{task_id}/content/{index}',
+      operation: 'download-image',
+      access: 'signed-url',
+    },
+    {
+      method: 'HEAD',
+      path: '/v1/images/tasks/{task_id}/content/{index}',
+      operation: 'image-headers',
+      access: 'signed-url',
+    },
   ],
 }

@@ -192,6 +192,13 @@ func declaredEndpointNames(raw string) ([]string, error) {
 	return nil, errors.New("invalid endpoints")
 }
 
+// An image task plugin can share an ordinary image channel without taking over
+// that channel's synchronous requests or their model price.
+func pluginUsesOnlyImageTasks(plugin *jsplugin.LoadedPlugin) bool {
+	return plugin != nil && len(plugin.Meta.Protocols) == 1 &&
+		plugin.Meta.Protocols[0].Name == jsplugin.ProtocolImageTasks && len(plugin.Meta.Routes) == 0
+}
+
 func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPricingConversion, error) {
 	if draft == nil {
 		return nil, errors.New("pricing draft is required")
@@ -224,11 +231,16 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 	}
 
 	generation := jsplugin.DefaultRegistry.Generation()
-	if _, task := generation.GetByModel(name); task {
+	if slices.ContainsFunc(generation.PluginsByModel(name), func(plugin *jsplugin.LoadedPlugin) bool {
+		return !pluginUsesOnlyImageTasks(plugin)
+	}) {
 		return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
 	}
-	if _, task := ResolveTaskModelAlias(generation, name); task {
-		return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
+	if alias, task := ResolveTaskModelAlias(generation, name); task {
+		plugin, _ := generation.Get(alias.PluginKey)
+		if !pluginUsesOnlyImageTasks(plugin) {
+			return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
+		}
 	}
 
 	// Inspect non-secret routing metadata so aliases cannot disguise a special

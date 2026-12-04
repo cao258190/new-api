@@ -35,6 +35,7 @@ import { positiveIntegerSchema } from '../../utils/numeric-field'
 import { GroupRatioForm } from '../group-ratio-form'
 
 const defaults = {
+  GroupNames: '{}',
   GroupRatio: '{"default":1,"vip":0.8}',
   TopupGroupRatio: '{"vip":1.2}',
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
@@ -46,6 +47,7 @@ const defaults = {
 }
 
 const schema = z.object({
+  GroupNames: z.string(),
   GroupRatio: z.string(),
   TopupGroupRatio: z.string(),
   UserUsableGroups: z.string(),
@@ -79,6 +81,41 @@ function Fixture(props: {
 }
 
 describe('group settings workspace', () => {
+  it('hides group IDs while renaming without changing prices or automatic routing', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(<Fixture onSave={onSave} />)
+
+    const name = screen.getAllByRole('textbox', { name: 'Group name' })[1]
+    await user.clear(name)
+    await user.type(name, '高速线路')
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    const saved = onSave.mock.calls[0][0]
+    expect(JSON.parse(saved.GroupNames)).toEqual({
+      default: 'default',
+      vip: '高速线路',
+    })
+    expect(JSON.parse(saved.GroupRatio)).toEqual(
+      JSON.parse(defaults.GroupRatio)
+    )
+    expect(JSON.parse(saved.UserUsableGroups)).toEqual(
+      JSON.parse(defaults.UserUsableGroups)
+    )
+    expect(JSON.parse(saved.TopupGroupRatio)).toEqual(
+      JSON.parse(defaults.TopupGroupRatio)
+    )
+    expect(saved.AutoGroups).toBe(defaults.AutoGroups)
+    expect(
+      screen.queryByRole('columnheader', { name: 'Group ID' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('textbox', { name: 'Group ID vip' })
+    ).not.toBeInTheDocument()
+  })
+
   it('filters by description and clears search without discarding edits', async () => {
     const user = userEvent.setup()
     render(<Fixture />)
@@ -128,18 +165,28 @@ describe('group settings workspace', () => {
         .map((input) => input.value)
     ).toEqual(['group_2', 'group_1', 'default', 'vip'])
 
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     const saved = onSave.mock.calls[0][0]
+    const names: Record<string, string> = JSON.parse(saved.GroupNames)
+    const newIds = Object.keys(names).filter(
+      (id) => id !== 'default' && id !== 'vip'
+    )
+    expect(newIds).toHaveLength(2)
+    expect(newIds[0]).not.toBe(newIds[1])
+    for (const id of newIds) expect(id).toMatch(/^g_[A-Za-z0-9_-]{16}$/)
+    expect(newIds.map((id) => names[id]).sort()).toEqual(['group_1', 'group_2'])
     expect(JSON.parse(saved.GroupRatio)).toEqual({
-      group_2: 1,
-      group_1: 1,
+      [newIds[0]]: 1,
+      [newIds[1]]: 1,
       default: 1,
       vip: 0.8,
     })
     expect(JSON.parse(saved.UserUsableGroups)).toEqual({
-      group_2: '',
-      group_1: '',
+      [newIds[0]]: '',
+      [newIds[1]]: '',
       default: 'Standard access',
       vip: 'Premium access',
     })
@@ -201,7 +248,9 @@ describe('group settings workspace', () => {
     expect(screen.getByRole('button', { name: 'Move vip up' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Move vip down' })).toBeDisabled()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(onSave.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
@@ -244,7 +293,9 @@ describe('group settings workspace', () => {
     )
     expect(screen.getByText('Not in pricing table')).toBeVisible()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(JSON.parse(onSave.mock.calls[0][0].AutoGroups)).toEqual([
       'vip',
@@ -286,7 +337,9 @@ describe('group settings workspace', () => {
       { target: { value: '0' } }
     )
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() =>
       expect(
         screen.getByRole('tab', { name: 'Auto group order' })

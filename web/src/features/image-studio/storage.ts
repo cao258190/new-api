@@ -176,6 +176,8 @@ function collectSessionAssetIds(session: ImageStudioSession): Set<string> {
 
   addAssetId(session.draft?.inputAssetId)
   addAssetId(session.draft?.maskAssetId)
+  addAssetId(session.pendingTask?.message.inputAssetId)
+  addAssetId(session.pendingTask?.message.maskAssetId)
   for (const message of session.messages) {
     addAssetId(message.inputAssetId)
     addAssetId(message.maskAssetId)

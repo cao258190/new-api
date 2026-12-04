@@ -56,6 +56,7 @@ import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -95,6 +96,7 @@ function getBillingPreferenceLabel(
   }
 }
 
+/** Display available plans and resolve their group IDs to current names. */
 export function SubscriptionPlansCard({
   topupInfo,
   onAvailabilityChange,
@@ -103,6 +105,7 @@ export function SubscriptionPlansCard({
   refreshToken,
 }: SubscriptionPlansCardProps) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
 
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [activeSubscriptions, setActiveSubscriptions] = useState<
@@ -552,7 +555,7 @@ export function SubscriptionPlansCard({
                   : `${t('Total Quota')}: ${t('Unlimited')}`,
                 limit > 0 ? `${t('Purchase Limit')}: ${limit}` : null,
                 plan.upgrade_group
-                  ? `${t('Upgrade Group')}: ${plan.upgrade_group}`
+                  ? `${t('Upgrade Group')}: ${groupLabel(plan.upgrade_group)}`
                   : null,
               ].filter(Boolean) as string[]
 

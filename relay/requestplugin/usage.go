@@ -58,7 +58,7 @@ type usageCheck struct {
 
 func newUsageCheck(ctx context.Context, plan *Plan, call Call) *usageCheck {
 	check := &usageCheck{ctx: ctx, call: call}
-	for _, instance := range plan.scope(jsplugin.UsageHook, call.Group, call.Model, call.Bound) {
+	for _, instance := range plan.scope(jsplugin.UsageHook, call.Group, call.Model, call.channelType(), call.Bound) {
 		plugin := plan.plugins[instance.Plugin]
 		check.targets = append(check.targets, &usageTarget{
 			plugin: plugin, instance: instance, inputs: map[usageInput]usageInput{}, stepIndex: -1, recordIndex: -1,
@@ -170,7 +170,7 @@ func (check *usageCheck) run(before jsplugin.TokenUsage, semantic string) jsplug
 		}
 		call := check.call
 		started := time.Now()
-		result, err := target.plugin.CallUsage(check.ctx, jsplugin.TransformContext{
+		result, err := target.plugin.CallTokenUsage(check.ctx, jsplugin.TransformContext{
 			Stage: jsplugin.UsageHook, Format: call.Format, Path: call.Path, Model: call.Model,
 			UpstreamModel: call.UpstreamModel, Group: call.Group, Channel: call.Channel, Attempt: call.Attempt,
 			User: call.User, Token: call.Token, Instance: jsplugin.TransformInstance{ID: target.instance.ID, Name: target.instance.Name},

@@ -107,6 +107,34 @@ const topLimitRows: FlowQuotaDataItem[] = [
 ]
 
 describe('dashboard flow data', () => {
+  test('displays names without merging same-name groups or changing ID-based filters', () => {
+    const groupLabel = () => '相同名称'
+    const result = buildDashboardFlowData(rows, 'quota', { groupLabel })
+    expect(result.flow.nodes.filter((node) => node.kind === 'group')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'group:vip', label: '相同名称' }),
+        expect.objectContaining({ id: 'group:default', label: '相同名称' }),
+      ])
+    )
+    expect(
+      result.filterOptions.nodes.filter((node) => node.kind === 'group')
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: 'group:vip', label: '相同名称' }),
+        expect.objectContaining({ value: 'group:default', label: '相同名称' }),
+      ])
+    )
+    const filtered = buildDashboardFlowData(rows, 'quota', {
+      groupLabel,
+      selectedNodes: [{ kind: 'group', id: 'group:vip' }],
+    })
+    expect(filtered.summary.quota).toBe(150)
+    expect(
+      filtered.flow.nodes.some((node) => node.id === 'group:default')
+    ).toBe(false)
+    expect(rows[0].use_group).toBe('vip')
+  })
+
   test('builds normal user token-group-model flow', () => {
     const result = buildDashboardFlowData(rows.slice(0, 2), 'quota', {
       role: 'user',

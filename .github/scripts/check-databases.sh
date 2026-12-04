@@ -37,7 +37,9 @@ done
 baseline_number=0
 for baseline in "$@"; do
   echo "Build released baseline: $baseline"
-  cp "$candidate/model/database_migration_test.go" "$baseline/model/database_migration_test.go"
+  # Older releases must compile against their own API. Only baseline seeding
+  # uses the compatible fixture; candidate verification keeps every regression.
+  cp "${BASELINE_MIGRATION_FIXTURE:-$candidate/model/database_migration_test.go}" "$baseline/model/database_migration_test.go"
   (cd "$baseline" && go test -c -o "$test_root/baseline.test" ./model)
   for dialect in sqlite mysql postgres; do
     database="newapi_matrix_${run_id}_${dialect}_upgrade${baseline_number}"

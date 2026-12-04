@@ -42,6 +42,16 @@ func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, 
 				controller.RelayTaskPluginEndpoint(c, func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIImage) })
 			},
 		}, nil
+	case "image_tasks.create":
+		return []gin.HandlerFunc{
+			middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth(),
+			controller.CheckImageTaskReplay, middleware.ModelRequestRateLimit(), middleware.RouteTaskPluginEndpoint(),
+			controller.RequireImageTaskPlugin, middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(), controller.CreateImageTask,
+		}, nil
+	case "image_tasks.retrieve":
+		return []gin.HandlerFunc{middleware.RouteTag("relay"), middleware.TokenAuthForObservation(), controller.RetrieveImageTask}, nil
+	case "image_tasks.content":
+		return []gin.HandlerFunc{middleware.RouteTag("relay"), middleware.ImageTaskContentAuth(), controller.ImageTaskContent}, nil
 	case "openai_video.create":
 		return []gin.HandlerFunc{
 			middleware.RouteTag("relay"), middleware.TokenAuth(), middleware.SystemPerformanceCheck(),

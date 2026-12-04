@@ -160,6 +160,13 @@ export function PluginEndpoints(props: {
   const [showKeyAddresses, setShowKeyAddresses] = useState(false)
   const claims = props.protocols ?? []
   const routes = props.routes ?? []
+  const endpointLabels = {
+    submit: t('Submit request'),
+    retrieve: t('Retrieve result'),
+    'task-status': t('Check task status'),
+    'download-image': t('Download image'),
+    'image-headers': t('Check image headers'),
+  }
   const vendorRoutes = routes.filter((route) =>
     keyAddress(props.pluginKey, route.path)
   )
@@ -228,10 +235,23 @@ export function PluginEndpoints(props: {
                   path={endpoint.path}
                 >
                   <span className='text-muted-foreground text-xs'>
-                    {endpoint.method === 'POST'
-                      ? t('Submit request')
-                      : t('Retrieve result')}
+                    {
+                      endpointLabels[
+                        endpoint.operation ??
+                          (endpoint.method === 'POST' ? 'submit' : 'retrieve')
+                      ]
+                    }
                   </span>
+                  {endpoint.access === 'api-key' && (
+                    <span className='text-muted-foreground text-xs'>
+                      {t('API key is required')}
+                    </span>
+                  )}
+                  {endpoint.access === 'signed-url' && (
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Signed URL (no API key required)')}
+                    </span>
+                  )}
                   {endpoint.modeBearing ? chips : null}
                 </EndpointRow>
               ))}

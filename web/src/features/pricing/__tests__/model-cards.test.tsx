@@ -30,6 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJSONStorage } from 'zustand/middleware'
 
 import { api } from '@/lib/api'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -78,6 +79,7 @@ beforeEach(() => {
   })
 })
 afterEach(() => {
+  useGroupNamesStore.setState({ names: {} })
   queryClient.clear()
   useSystemConfigStore
     .getState()
@@ -88,6 +90,31 @@ afterEach(() => {
 })
 
 describe('model cards', () => {
+  it('shows group names in metadata and hover text and updates them after a rename', () => {
+    useGroupNamesStore
+      .getState()
+      .setNames({ g_primary: '主分组', g_other: '备用分组' })
+    render(
+      <ModelCard
+        model={pricingModel({
+          enable_groups: ['g_primary', 'g_other', 'legacy'],
+        })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('主分组')).toHaveAttribute(
+      'title',
+      '主分组, 备用分组, legacy'
+    )
+    expect(screen.getByText('+2')).toHaveAttribute('title', '备用分组, legacy')
+    expect(screen.queryByText('g_primary')).not.toBeInTheDocument()
+    act(() => useGroupNamesStore.getState().setNames({ g_primary: '新名称' }))
+    expect(screen.getByText('新名称')).toHaveAttribute(
+      'title',
+      '新名称, 备用分组, legacy'
+    )
+  })
+
   it('shows separate generic and image cache prices including a free image cache', () => {
     render(
       <CachedPriceCell

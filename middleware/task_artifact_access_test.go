@@ -132,24 +132,24 @@ func TestRedactTaskArtifactAccessAlsoCoversLegacyVideoRoute(t *testing.T) {
 
 func TestSetUpLoggerNeverWritesTaskArtifactAccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	previousWriter := gin.DefaultWriter
+	previousWriter := common.LogWriter
 	var output bytes.Buffer
-	gin.DefaultWriter = &output
-	t.Cleanup(func() { gin.DefaultWriter = previousWriter })
+	common.LogWriter = &output
+	t.Cleanup(func() { common.LogWriter = previousWriter })
 
 	router := gin.New()
 	SetUpLogger(router)
-	router.GET("/v1/tasks/:key/artifacts/:artifact_key/content", func(c *gin.Context) {
-		c.Status(http.StatusNoContent)
-	})
-	request := httptest.NewRequest(
-		http.MethodGet,
-		"/v1/tasks/task-1/artifacts/video/content?access=never-log-this&keep=ok",
-		nil,
-	)
-	router.ServeHTTP(httptest.NewRecorder(), request)
-
-	assert.False(t, strings.Contains(output.String(), "never-log-this"))
+	for _, path := range []string{
+		"/v1/tasks/task-1/artifacts/video/content",
+		"/v1/images/tasks/task-1/content/0",
+	} {
+		router.GET(path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(
+			http.MethodGet, path+"?access=never-log-this&keep=ok", nil,
+		))
+		assert.Contains(t, output.String(), path+"?keep=ok")
+		assert.NotContains(t, output.String(), "never-log-this")
+	}
 }
 
 func urlQueryEscape(value string) string {

@@ -73,6 +73,21 @@ export type ImageStudioPendingMessage = {
   createdAt: number
   inputPreview?: string
   maskPreview?: string
+  /** Requested image count and size, used to reserve placeholder space. */
+  n?: number
+  size?: string
+  /**
+   * The task was accepted but its status could not be read. It may still
+   * finish and be charged, so it is kept until the user checks again.
+   */
+  pollFailed?: boolean
+}
+
+/** A queued image task whose result has not reached the session yet. */
+export type ImageStudioPendingTask = {
+  taskId: string
+  /** The attempt to record once the task finishes, without its results. */
+  message: ImageStudioMessage
 }
 
 /** A named local conversation containing image generation attempts. */
@@ -88,4 +103,6 @@ export type ImageStudioSession = {
     maskAssetId?: string
   }
   messages: ImageStudioMessage[]
+  /** Polled again after a reload until the gateway reports a final state. */
+  pendingTask?: ImageStudioPendingTask
 }

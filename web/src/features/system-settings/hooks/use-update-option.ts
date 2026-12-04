@@ -22,6 +22,7 @@ import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import { updatePasskeyDomains, updateSystemOption } from '../api'
 import type { UpdateOptionRequest, UpdatePasskeyDomainsRequest } from '../types'
@@ -63,6 +64,24 @@ export function useUpdateOption() {
       if (data.success) {
         // Always refresh system-options
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
+
+        if (variables.key === 'GroupNames') {
+          useGroupNamesStore.setState({
+            names: JSON.parse(String(variables.value)) as Record<
+              string,
+              string
+            >,
+          })
+          for (const queryKey of [
+            ['group-names'],
+            ['groups'],
+            ['user-groups'],
+            ['playground-groups'],
+            ['pricing'],
+          ]) {
+            void queryClient.invalidateQueries({ queryKey })
+          }
+        }
 
         // If updating frontend-display-related config, also refresh status
         if (STATUS_RELATED_KEYS.has(variables.key)) {

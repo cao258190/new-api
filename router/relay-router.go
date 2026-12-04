@@ -75,6 +75,11 @@ func SetRelayRouter(router *gin.Engine) {
 		}
 		playgroundRouter.POST("/images/generations", append(playgroundImageHandlers, controller.PlaygroundImage)...)
 		playgroundRouter.POST("/images/edits", append(playgroundImageHandlers, controller.PlaygroundImage)...)
+		// Image tasks follow the API task chain under the signed-in session.
+		playgroundRouter.POST("/images/tasks", middleware.PlaygroundImageRequest(), controller.CheckImageTaskReplay,
+			middleware.RouteTaskPluginEndpoint(), controller.RequireImageTaskPlugin, middleware.PrepareTaskPluginEndpoint(),
+			middleware.Distribute(), controller.PlaygroundImageTask)
+		playgroundRouter.GET("/images/tasks/:task_id", controller.RetrieveImageTask)
 	}
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))

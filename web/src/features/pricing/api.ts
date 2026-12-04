@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { useGroupNamesStore } from '@/stores/group-names-store'
 
 import type { PricingData } from './types'
 
@@ -27,5 +28,8 @@ import type { PricingData } from './types'
 // Get model pricing data
 export async function getPricing(): Promise<PricingData> {
   const res = await api.get('/api/pricing')
+  if (res.data.success && res.data.group_names) {
+    useGroupNamesStore.getState().setNames(res.data.group_names)
+  }
   return res.data
 }

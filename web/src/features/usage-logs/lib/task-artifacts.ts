@@ -30,8 +30,12 @@ const taskArtifactTypes = new Set(['image', 'video', 'audio', 'file'])
 const safeArtifactKeyPattern = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/
 const taskArtifactContentPathPattern =
   /\/v1\/tasks\/[^/]+\/artifacts\/[^/]+\/content$/
+const imageTaskContentPathPattern =
+  /\/v1\/images\/tasks\/task_[A-Za-z0-9]{32}\/content\/(?:0|[1-9][0-9]{0,2})$/
 const taskArtifactAccessTokenPattern = /^[A-Za-z0-9_-]{43}$/
-const maxTaskArtifacts = 64
+// Image tasks may retain up to 128 files, independently of plugin projections.
+const maxTaskArtifacts = 128
+const maxLegacyAudioClips = 64
 export type TaskPreviewMode =
   | 'plugin'
   | 'legacy-suno'
@@ -53,17 +57,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function parseContentUrl(value: unknown): string {
+/** Accepts signed artifact routes; same-origin relative links are only used for stored images. */
+function parseContentUrl(value: unknown, allowImageTask = false): string {
   if (typeof value !== 'string') {
     throw new TaskArtifactApiError('invalid_content_url')
   }
 
   const contentUrl = value.trim()
+  const absolute = /^https?:\/\//i.test(contentUrl)
   if (
     contentUrl.length === 0 ||
     contentUrl !== value ||
     contentUrl.includes('#') ||
-    !/^https?:\/\//i.test(contentUrl)
+    (!absolute &&
+      (!allowImageTask || !contentUrl.startsWith('/v1/images/tasks/')))
   ) {
     throw new TaskArtifactApiError('invalid_content_url')
   }
@@ -75,21 +82,24 @@ function parseContentUrl(value: unknown): string {
   }
 
   try {
-    const url = new URL(contentUrl)
-    const authorityStart = contentUrl.indexOf('//') + 2
-    const pathStart = contentUrl.indexOf('/', authorityStart)
-    const authority = contentUrl.slice(
-      authorityStart,
-      pathStart === -1 ? contentUrl.length : pathStart
-    )
+    const url = absolute
+      ? new URL(contentUrl)
+      : new URL(contentUrl, 'https://gateway.invalid')
+    const authority = absolute ? contentUrl.split('/', 3)[2] : ''
+    const imagePath = allowImageTask
+      ? imageTaskContentPathPattern.exec(url.pathname)?.[0]
+      : undefined
+    const validPath = absolute
+      ? Boolean(imagePath) || taskArtifactContentPathPattern.test(url.pathname)
+      : imagePath === url.pathname && contentUrl === url.pathname + url.search
     if (
       (url.protocol !== 'https:' && url.protocol !== 'http:') ||
       url.hostname.length === 0 ||
-      authority.includes('@') ||
+      (absolute && (!authority || authority.includes('@'))) ||
       url.username ||
       url.password ||
       url.hash ||
-      !taskArtifactContentPathPattern.test(url.pathname)
+      !validPath
     ) {
       throw new TaskArtifactApiError('invalid_content_url')
     }
@@ -126,7 +136,7 @@ function parseTaskArtifact(value: unknown): TaskArtifact {
   const artifact: TaskArtifact = {
     key,
     type: type as TaskArtifact['type'],
-    content_url: parseContentUrl(value.content_url),
+    content_url: parseContentUrl(value.content_url, type === 'image'),
   }
   if (typeof value.mime_type === 'string' && value.mime_type.trim()) {
     const mimeType = value.mime_type.trim()
@@ -157,7 +167,7 @@ export function parseLegacyAudioClips(data: unknown): AudioClip[] {
       (value): value is AudioClip =>
         isRecord(value) && typeof value.audio_url === 'string'
     )
-    .slice(0, maxTaskArtifacts)
+    .slice(0, maxLegacyAudioClips)
 }
 
 export function parseTaskArtifactsResponse(

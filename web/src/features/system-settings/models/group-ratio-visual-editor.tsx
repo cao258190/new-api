@@ -26,6 +26,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Reorder } from 'motion/react'
+import { nanoid } from 'nanoid'
 import {
   useState,
   useMemo,
@@ -79,6 +80,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { GroupNamesContext, useGroupLabel } from '@/hooks/use-group-label'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
@@ -96,6 +98,7 @@ type GroupRatioVisualEditorProps = {
   onSectionChange: (section: GroupSettingsSection) => void
   defaultUseAutoGroupField: ReactNode
   groupRatio: string
+  groupNames?: string
   topupGroupRatio: string
   userUsableGroups: string
   groupGroupRatio: string
@@ -107,6 +110,7 @@ type GroupRatioVisualEditorProps = {
 
 type GroupPricingRow = {
   _id: string
+  groupId: string
   name: string
   ratio: string
   topupRatio: string
@@ -156,11 +160,14 @@ function parseNestedRatioMap(
   })
 }
 
+/** Keep persisted map keys as IDs and use name metadata only for editable text. */
 function buildGroupPricingRows(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  groupNames: string
 ): GroupPricingRow[] {
+  const nameMap = parseUsableMap(groupNames)
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
   const topupMap = parseRatioMap(topupGroupRatio)
@@ -172,7 +179,8 @@ function buildGroupPricingRows(
 
   return [...names].map((name) => ({
     _id: createGroupPricingId(),
-    name,
+    groupId: name,
+    name: typeof nameMap?.[name] === 'string' ? nameMap[name] : name,
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
     selectable: Object.hasOwn(usableMap, name),
@@ -180,14 +188,16 @@ function buildGroupPricingRows(
   }))
 }
 
+/** Serialize pricing and visibility by ID so renaming cannot move references. */
 function serializeGroupPricingRows(rows: GroupPricingRow[]) {
+  const groupNames: Record<string, string> = {}
   const groupRatio: Record<string, number> = {}
   const userUsableGroups: Record<string, string> = {}
   const topupGroupRatio: Record<string, number> = {}
 
   for (const row of rows) {
-    const name = row.name.trim()
-    if (!name) continue
+    const name = row.groupId
+    groupNames[name] = row.name
     groupRatio[name] = normalizeRatio(row.ratio)
     if (row.selectable) {
       userUsableGroups[name] = row.description
@@ -199,6 +209,7 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
   }
 
   return {
+    GroupNames: JSON.stringify(groupNames, null, 2),
     GroupRatio: JSON.stringify(groupRatio, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
     TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
@@ -208,21 +219,10 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
 function groupPricingSignature(rows: GroupPricingRow[]): string {
   const serialized = serializeGroupPricingRows(rows)
   return JSON.stringify({
+    groupNames: parseUsableMap(serialized.GroupNames),
     groupRatio: parseRatioMap(serialized.GroupRatio),
     userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
     topupGroupRatio: parseRatioMap(serialized.TopupGroupRatio),
-  })
-}
-
-function sourceGroupPricingSignature(
-  groupRatio: string,
-  userUsableGroups: string,
-  topupGroupRatio: string
-): string {
-  return JSON.stringify({
-    groupRatio: parseRatioMap(groupRatio),
-    userUsableGroups: parseUsableMap(userUsableGroups),
-    topupGroupRatio: parseRatioMap(topupGroupRatio),
   })
 }
 
@@ -245,6 +245,7 @@ type GroupNameSelectProps = {
 }
 
 function GroupNameSelect(props: GroupNameSelectProps) {
+  const groupLabel = useGroupLabel()
   const options = useMemo(() => {
     if (props.value && !props.options.includes(props.value)) {
       return [props.value, ...props.options]
@@ -254,7 +255,10 @@ function GroupNameSelect(props: GroupNameSelectProps) {
 
   return (
     <Combobox
-      options={options.map((name) => ({ value: name, label: name }))}
+      options={options.map((name) => ({
+        value: name,
+        label: groupLabel(name),
+      }))}
       value={props.value}
       onValueChange={(value) => {
         if (value) props.onValueChange(value)
@@ -266,7 +270,9 @@ function GroupNameSelect(props: GroupNameSelectProps) {
   )
 }
 
+/** Edit names separately from the permanent IDs used in every pricing rule. */
 export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
+  groupNames = '{}',
   section,
   onSectionChange,
   defaultUseAutoGroupField,
@@ -282,6 +288,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [detailGroup, setDetailGroup] = useState<string | null>(null)
+  const draftNames = useMemo(() => parseUsableMap(groupNames), [groupNames])
 
   const registry = useMemo<RegistryEntry[]>(() => {
     const ratioMap = parseRatioMap(groupRatio)
@@ -344,134 +351,145 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   )
 
   return (
-    <Tabs
-      value={section}
-      onValueChange={(value) => onSectionChange(value as GroupSettingsSection)}
-      className='min-w-0 gap-5'
-    >
-      <div className='min-w-0 overflow-x-auto pb-1'>
-        <TabsList aria-label={t('Group settings')} className='w-full min-w-max'>
-          <TabsTrigger value='pricing' className='px-3'>
-            {t('Pricing groups')}
-          </TabsTrigger>
-          <TabsTrigger value='overrides' className='px-3'>
-            {t('Special ratio rules')}
-          </TabsTrigger>
-          <TabsTrigger value='visibility' className='px-3'>
-            {t('Group visibility')}
-          </TabsTrigger>
-          <TabsTrigger value='auto' className='px-3'>
-            {t('Auto group order')}
-          </TabsTrigger>
-        </TabsList>
-      </div>
-      <TabsContent value='pricing' keepMounted>
-        <GroupPricingTable
-          groupRatio={groupRatio}
-          userUsableGroups={userUsableGroups}
-          topupGroupRatio={topupGroupRatio}
-          onChange={onChange}
-          onShowDetail={setDetailGroup}
-        />
-      </TabsContent>
-      <TabsContent value='overrides' keepMounted>
-        <GroupOverrideRules
-          registry={registry}
-          groupGroupRatio={groupGroupRatio}
-          onChange={onChange}
-        />
-      </TabsContent>
-      <TabsContent value='visibility' keepMounted>
-        <GroupSpecialUsableRulesEditor
-          value={groupSpecialUsableGroup}
-          groupOptions={registryNames}
-          onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
-        />
-      </TabsContent>
-      <TabsContent value='auto' keepMounted>
-        <Card className={sectionCardClassName}>
-          <CardHeader className={sectionHeaderClassName}>
-            <CardTitle>{t('Auto group order')}</CardTitle>
-            <CardDescription>
-              {t(
-                'Priority order for tokens in the auto group. The system tries groups from top to bottom.'
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className='grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.7fr)]'>
-            <div className='flex min-w-0 flex-col gap-3'>
-              <GroupNameSelect
-                options={autoGroupCandidates}
-                value={null}
-                className='w-full'
-                placeholder={t('Add group')}
-                onValueChange={handleAutoGroupAdd}
-              />
-              {autoGroupsList.length === 0 ? (
-                <EmptyState
-                  className='min-h-40'
-                  title={t('No auto groups configured')}
-                  description={t(
-                    'Add groups in the order they should be tried.'
-                  )}
+    <GroupNamesContext value={draftNames}>
+      <Tabs
+        value={section}
+        onValueChange={(value) =>
+          onSectionChange(value as GroupSettingsSection)
+        }
+        className='min-w-0 gap-5'
+      >
+        <div className='min-w-0 overflow-x-auto pb-1'>
+          <TabsList
+            aria-label={t('Group settings')}
+            className='w-full min-w-max'
+          >
+            <TabsTrigger value='pricing' className='px-3'>
+              {t('Pricing groups')}
+            </TabsTrigger>
+            <TabsTrigger value='overrides' className='px-3'>
+              {t('Special ratio rules')}
+            </TabsTrigger>
+            <TabsTrigger value='visibility' className='px-3'>
+              {t('Group visibility')}
+            </TabsTrigger>
+            <TabsTrigger value='auto' className='px-3'>
+              {t('Auto group order')}
+            </TabsTrigger>
+          </TabsList>
+        </div>
+        <TabsContent value='pricing' keepMounted>
+          <GroupPricingTable
+            groupNames={groupNames}
+            groupRatio={groupRatio}
+            userUsableGroups={userUsableGroups}
+            topupGroupRatio={topupGroupRatio}
+            onChange={onChange}
+            onShowDetail={setDetailGroup}
+          />
+        </TabsContent>
+        <TabsContent value='overrides' keepMounted>
+          <GroupOverrideRules
+            registry={registry}
+            groupGroupRatio={groupGroupRatio}
+            onChange={onChange}
+          />
+        </TabsContent>
+        <TabsContent value='visibility' keepMounted>
+          <GroupSpecialUsableRulesEditor
+            value={groupSpecialUsableGroup}
+            groupOptions={registryNames}
+            onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
+          />
+        </TabsContent>
+        <TabsContent value='auto' keepMounted>
+          <Card className={sectionCardClassName}>
+            <CardHeader className={sectionHeaderClassName}>
+              <CardTitle>{t('Auto group order')}</CardTitle>
+              <CardDescription>
+                {t(
+                  'Priority order for tokens in the auto group. The system tries groups from top to bottom.'
+                )}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className='grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.7fr)]'>
+              <div className='flex min-w-0 flex-col gap-3'>
+                <GroupNameSelect
+                  options={autoGroupCandidates}
+                  value={null}
+                  className='w-full'
+                  placeholder={t('Add group')}
+                  onValueChange={handleAutoGroupAdd}
                 />
-              ) : (
-                <Reorder.Group
-                  as='ol'
-                  axis='y'
-                  values={autoGroupsList}
-                  onReorder={(groups) =>
-                    onChange('AutoGroups', JSON.stringify(groups, null, 2))
-                  }
-                  aria-label={t('Auto group order')}
-                  className='flex flex-col gap-2'
-                >
-                  {autoGroupsList.map((group, index) => (
-                    <AutoGroupOrderItem
-                      key={group}
-                      group={group}
-                      index={index}
-                      count={autoGroupsList.length}
-                      onMove={handleAutoGroupMove}
-                      onRemove={() => handleAutoGroupDelete(index)}
-                      leading={
-                        <span className='text-muted-foreground w-5 shrink-0 text-center text-sm tabular-nums'>
-                          {formatNumber(index + 1, locale)}
-                        </span>
-                      }
-                    >
-                      {!registryNames.includes(group) && <UnknownGroupBadge />}
-                    </AutoGroupOrderItem>
-                  ))}
-                </Reorder.Group>
-              )}
-            </div>
-            <div className='bg-muted/20 flex min-w-0 flex-col gap-4 self-start rounded-lg border p-4'>
-              {defaultUseAutoGroupField}
-              <Separator />
-              {maxTokenAutoGroupsField}
-            </div>
-          </CardContent>
-        </Card>
-      </TabsContent>
+                {autoGroupsList.length === 0 ? (
+                  <EmptyState
+                    className='min-h-40'
+                    title={t('No auto groups configured')}
+                    description={t(
+                      'Add groups in the order they should be tried.'
+                    )}
+                  />
+                ) : (
+                  <Reorder.Group
+                    as='ol'
+                    axis='y'
+                    values={autoGroupsList}
+                    onReorder={(groups) =>
+                      onChange('AutoGroups', JSON.stringify(groups, null, 2))
+                    }
+                    aria-label={t('Auto group order')}
+                    className='flex flex-col gap-2'
+                  >
+                    {autoGroupsList.map((group, index) => (
+                      <AutoGroupOrderItem
+                        key={group}
+                        group={group}
+                        index={index}
+                        count={autoGroupsList.length}
+                        onMove={handleAutoGroupMove}
+                        onRemove={() => handleAutoGroupDelete(index)}
+                        leading={
+                          <span className='text-muted-foreground w-5 shrink-0 text-center text-sm tabular-nums'>
+                            {formatNumber(index + 1, locale)}
+                          </span>
+                        }
+                      >
+                        {!registryNames.includes(group) && (
+                          <UnknownGroupBadge />
+                        )}
+                      </AutoGroupOrderItem>
+                    ))}
+                  </Reorder.Group>
+                )}
+              </div>
+              <div className='bg-muted/20 flex min-w-0 flex-col gap-4 self-start rounded-lg border p-4'>
+                {defaultUseAutoGroupField}
+                <Separator />
+                {maxTokenAutoGroupsField}
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
 
-      <GroupDetailSheet
-        groupName={detailGroup}
-        onOpenChange={(open) => {
-          if (!open) setDetailGroup(null)
-        }}
-        registry={registry}
-        topupGroupRatio={topupGroupRatio}
-        userUsableGroups={userUsableGroups}
-        groupGroupRatio={groupGroupRatio}
-        autoGroups={autoGroupsList}
-        groupSpecialUsableGroup={groupSpecialUsableGroup}
-      />
-    </Tabs>
+        <GroupDetailSheet
+          groupName={detailGroup}
+          onOpenChange={(open) => {
+            if (!open) setDetailGroup(null)
+          }}
+          registry={registry}
+          topupGroupRatio={topupGroupRatio}
+          userUsableGroups={userUsableGroups}
+          groupGroupRatio={groupGroupRatio}
+          autoGroups={autoGroupsList}
+          groupSpecialUsableGroup={groupSpecialUsableGroup}
+        />
+      </Tabs>
+    </GroupNamesContext>
   )
 })
 
 type GroupPricingTableProps = {
+  groupNames: string
   groupRatio: string
   userUsableGroups: string
   topupGroupRatio: string
@@ -480,6 +498,7 @@ type GroupPricingTableProps = {
 }
 
 function GroupPricingTable({
+  groupNames,
   groupRatio,
   userUsableGroups,
   topupGroupRatio,
@@ -489,42 +508,59 @@ function GroupPricingTable({
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
+    buildGroupPricingRows(
+      groupRatio,
+      userUsableGroups,
+      topupGroupRatio,
+      groupNames
+    )
   )
 
   useEffect(() => {
-    const incomingSignature = sourceGroupPricingSignature(
+    const incomingRows = buildGroupPricingRows(
       groupRatio,
       userUsableGroups,
-      topupGroupRatio
+      topupGroupRatio,
+      groupNames
     )
     setRows((currentRows) => {
-      if (groupPricingSignature(currentRows) === incomingSignature) {
+      if (
+        groupPricingSignature(currentRows) ===
+        groupPricingSignature(incomingRows)
+      ) {
         return currentRows
       }
-      return buildGroupPricingRows(
-        groupRatio,
-        userUsableGroups,
-        topupGroupRatio
-      )
+      return incomingRows
     })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+  }, [groupRatio, userUsableGroups, topupGroupRatio, groupNames])
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
       setRows(nextRows)
       const serialized = serializeGroupPricingRows(nextRows)
+      // Preserve names for inactive groups and historical references.
+      onChange(
+        'GroupNames',
+        JSON.stringify(
+          {
+            ...parseUsableMap(groupNames),
+            ...parseUsableMap(serialized.GroupNames),
+          },
+          null,
+          2
+        )
+      )
       onChange('GroupRatio', serialized.GroupRatio)
       onChange('UserUsableGroups', serialized.UserUsableGroups)
       onChange('TopupGroupRatio', serialized.TopupGroupRatio)
     },
-    [onChange]
+    [onChange, groupNames]
   )
 
   const updateRow = useCallback(
     (
       id: string,
-      field: Exclude<keyof GroupPricingRow, '_id'>,
+      field: Exclude<keyof GroupPricingRow, '_id' | 'groupId'>,
       value: string | number | boolean
     ) => {
       emitRows(
@@ -546,6 +582,7 @@ function GroupPricingTable({
     emitRows([
       {
         _id: createGroupPricingId(),
+        groupId: `g_${nanoid(16)}`,
         name,
         ratio: '1',
         topupRatio: '',
@@ -580,6 +617,7 @@ function GroupPricingTable({
     (row) =>
       !query ||
       row.name.toLowerCase().includes(query) ||
+      row.groupId.toLowerCase().includes(query) ||
       row.description.toLowerCase().includes(query)
   )
 
@@ -591,7 +629,7 @@ function GroupPricingTable({
             <CardTitle>{t('Pricing groups')}</CardTitle>
             <CardDescription>
               {t(
-                'All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.'
+                'Groups use permanent IDs. Renaming a group keeps its users, tokens, channels and pricing rules connected.'
               )}
             </CardDescription>
           </div>
@@ -660,6 +698,7 @@ function GroupPricingTable({
                 cell: (row) => (
                   <Input
                     value={row.name}
+                    maxLength={100}
                     aria-label={t('Group name')}
                     onChange={(event) =>
                       updateRow(row._id, 'name', event.target.value)
@@ -749,8 +788,7 @@ function GroupPricingTable({
                     <Button
                       variant='ghost'
                       size='sm'
-                      onClick={() => onShowDetail(row.name.trim())}
-                      disabled={!row.name.trim()}
+                      onClick={() => onShowDetail(row.groupId)}
                       aria-label={t('Details')}
                     >
                       <Info className='h-4 w-4' />
@@ -798,6 +836,7 @@ function GroupOverrideRules({
   groupGroupRatio,
   onChange,
 }: GroupOverrideRulesProps) {
+  const groupLabel = useGroupLabel()
   const { t } = useTranslation()
   const [userGroupDialogOpen, setUserGroupDialogOpen] = useState(false)
   const [userGroupInput, setUserGroupInput] = useState<string | null>(null)
@@ -937,7 +976,7 @@ function GroupOverrideRules({
           {groupGroupRatioList.length > 0 && (
             <div className='space-y-3'>
               {groupGroupRatioList.map((userGroupData) => (
-                <Collapsible key={userGroupData.userGroup} defaultOpen>
+                <Collapsible key={userGroupData.userGroup}>
                   <div className='rounded-lg border'>
                     <div className='flex items-center justify-between gap-2 p-3'>
                       <CollapsibleTrigger
@@ -948,7 +987,7 @@ function GroupOverrideRules({
                           />
                         }
                         aria-label={t('Rules for {{group}}', {
-                          group: userGroupData.userGroup,
+                          group: groupLabel(userGroupData.userGroup),
                         })}
                       >
                         <ChevronDown
@@ -956,7 +995,7 @@ function GroupOverrideRules({
                           aria-hidden='true'
                         />
                         <span className='min-w-0 truncate font-semibold'>
-                          {userGroupData.userGroup}
+                          {groupLabel(userGroupData.userGroup)}
                         </span>
                         {!registryNames.includes(userGroupData.userGroup) && (
                           <AlertTriangle
@@ -985,7 +1024,7 @@ function GroupOverrideRules({
                           variant='ghost'
                           size='sm'
                           aria-label={t('Remove {{group}}', {
-                            group: userGroupData.userGroup,
+                            group: groupLabel(userGroupData.userGroup),
                           })}
                           onClick={() =>
                             handleUserGroupDelete(userGroupData.userGroup)
@@ -1013,7 +1052,7 @@ function GroupOverrideRules({
                                       className='truncate'
                                       title={override.targetGroup}
                                     >
-                                      {override.targetGroup}
+                                      {groupLabel(override.targetGroup)}
                                     </span>
                                     {!registryNames.includes(
                                       override.targetGroup
@@ -1286,6 +1325,7 @@ function parseSpecialGroupKey(rawKey: string): {
 
 function GroupDetailSheet(props: GroupDetailSheetProps) {
   const { t } = useTranslation()
+  const groupLabel = useGroupLabel()
   const name = props.groupName
 
   const detail = useMemo(() => {
@@ -1359,7 +1399,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>
             {t('Group details')}
-            {name ? `: ${name}` : ''}
+            {name ? `: ${groupLabel(name)}` : ''}
           </SheetTitle>
           <SheetDescription>
             {t('Everything configured for this group, in one place.')}
@@ -1428,7 +1468,9 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                       className='flex justify-between rounded-md border px-3 py-1.5'
                     >
                       <span>
-                        {t('Users in {{group}}', { group: item.userGroup })}
+                        {t('Users in {{group}}', {
+                          group: groupLabel(item.userGroup),
+                        })}
                       </span>
                       <span className='font-medium'>{item.ratio}</span>
                     </li>
@@ -1452,7 +1494,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                     >
                       <span>
                         {t('When billed as {{group}}', {
-                          group: item.targetGroup,
+                          group: groupLabel(item.targetGroup),
                         })}
                       </span>
                       <span className='font-medium'>{item.ratio}</span>
@@ -1478,10 +1520,10 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                       <span>
                         {rule.visible
                           ? t('Extra visible to {{group}}', {
-                              group: rule.userGroup,
+                              group: groupLabel(rule.userGroup),
                             })
                           : t('Hidden from {{group}}', {
-                              group: rule.userGroup,
+                              group: groupLabel(rule.userGroup),
                             })}
                       </span>
                       <StatusBadge

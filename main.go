@@ -197,6 +197,10 @@ func main() {
 		model.InitBatchUpdater()
 	}
 
+	imageWorkerContext, stopImageWorkers := context.WithCancel(context.Background())
+	defer stopImageWorkers()
+	imageWorkersDone := controller.StartImageTaskWorkers(imageWorkerContext)
+
 	host := os.Getenv("HOST")
 	if os.Getenv("ENABLE_PPROF") == "true" {
 		gopool.Go(func() {
@@ -261,8 +265,13 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	stopImageWorkers()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+	}
+	select {
+	case <-imageWorkersDone:
+	case <-ctx.Done():
 	}
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {

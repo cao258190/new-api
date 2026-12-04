@@ -314,6 +314,7 @@ export type BillingSettings = {
   'billing_setting.plugin_billing_expr': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
+  GroupNames: string
   GroupRatio: string
   UserUsableGroups: string
   GroupGroupRatio: string

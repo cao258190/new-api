@@ -158,6 +158,45 @@ describe('task artifact projection', () => {
     )
   })
 
+  test('accepts all signed image task results with either public or same-origin links', () => {
+    const taskId = `task_${'a'.repeat(32)}`
+    const artifacts = Array.from({ length: 128 }, (_, index) => ({
+      key: `image-${index + 1}`,
+      type: 'image',
+      content_url: `${index === 0 ? 'https://media.example.com/prefix' : ''}/v1/images/tasks/${taskId}/content/${index}?access=${artifactAccessToken}`,
+    }))
+    assert.deepEqual(
+      parseTaskArtifactsResponse({ success: true, data: { artifacts } }),
+      { artifacts }
+    )
+  })
+
+  test('rejects image task links outside the signed image content route', () => {
+    const taskId = `task_${'a'.repeat(32)}`
+    const path = `/v1/images/tasks/${taskId}/content/0`
+    const query = `?access=${artifactAccessToken}`
+    for (const [type, contentUrl] of [
+      ['image', path],
+      ['image', `${path}${query}&download=1`],
+      ['image', `//media.example.com${path}${query}`],
+      ['image', `https://user@media.example.com${path}${query}`],
+      ['image', `/v1/images/tasks/skip/../../..${path}${query}`],
+      ['image', `${path.replace('/content/0', '/content/-1')}${query}`],
+      ['video', `https://media.example.com${path}${query}`],
+    ]) {
+      assert.throws(
+        () =>
+          parseTaskArtifactsResponse({
+            success: true,
+            data: {
+              artifacts: [{ key: 'image-1', type, content_url: contentUrl }],
+            },
+          }),
+        TaskArtifactApiError
+      )
+    }
+  })
+
   test('rejects failed, malformed, or duplicate artifact results', () => {
     assert.throws(
       () =>

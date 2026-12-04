@@ -192,6 +192,111 @@ describe('image history', () => {
     expect(onRetry).not.toHaveBeenCalled()
   })
 
+  test('shows the model, size, quality, and count a completed batch used', () => {
+    render(
+      <ImageHistory
+        assetUrls={{}}
+        isGenerating={false}
+        messages={[
+          {
+            ...completedMessage,
+            params: { ...completedMessage.params, size: '1536x1024', n: 2 },
+          },
+        ]}
+        onDownload={vi.fn()}
+        onRetry={vi.fn()}
+      />
+    )
+
+    const batch = within(screen.getByRole('article', { name: 'A red kite' }))
+    expect(batch.getByText('gpt-image-1 · 1536×1024 · Auto · ×2')).toBeVisible()
+  })
+
+  test.each([
+    { n: 1, expected: 1 },
+    { n: 2, expected: 2 },
+    { n: 10, expected: 4 },
+  ])(
+    'reserves $expected placeholders for a pending batch of $n images',
+    ({ n, expected }) => {
+      render(
+        <ImageHistory
+          assetUrls={{}}
+          isGenerating
+          messages={[]}
+          pendingMessage={{
+            id: 'pending-1',
+            prompt: 'A red kite',
+            createdAt: 1,
+            n,
+            size: '1536x1024',
+          }}
+          onDownload={vi.fn()}
+          onRetry={vi.fn()}
+        />
+      )
+
+      const placeholders = screen.getAllByTestId('image-placeholder')
+      expect(placeholders).toHaveLength(expected)
+      expect(placeholders[0]).toHaveStyle({ aspectRatio: '1536 / 1024' })
+    }
+  )
+
+  test('uses a generated image as the reference and reuses or repeats a batch', async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    const onReuse = vi.fn()
+    const onUseAsReference = vi.fn()
+    render(
+      <ImageHistory
+        assetUrls={{ 'generated-1': 'blob:generated' }}
+        isGenerating={false}
+        messages={[completedMessage]}
+        onDownload={vi.fn()}
+        onRetry={onRetry}
+        onReuse={onReuse}
+        onUseAsReference={onUseAsReference}
+      />
+    )
+
+    const batch = within(screen.getByRole('article', { name: 'A red kite' }))
+    await user.click(batch.getByRole('button', { name: 'Use as reference' }))
+    expect(onUseAsReference).toHaveBeenCalledWith(
+      'blob:generated',
+      'generated.png'
+    )
+    await user.click(batch.getByRole('button', { name: 'Reuse settings' }))
+    expect(onReuse).toHaveBeenCalledWith(completedMessage)
+    await user.click(batch.getByRole('button', { name: 'Generate again' }))
+    expect(onRetry).toHaveBeenCalledWith(completedMessage)
+  })
+
+  test('batch actions are disabled while another image request is running', () => {
+    render(
+      <ImageHistory
+        assetUrls={{ 'generated-1': 'blob:generated' }}
+        isGenerating
+        messages={[completedMessage, failedMessage]}
+        onDownload={vi.fn()}
+        onRetry={vi.fn()}
+        onReuse={vi.fn()}
+        onUseAsReference={vi.fn()}
+      />
+    )
+
+    expect(
+      screen.getByRole('button', { name: 'Generate again' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Use as reference' })
+    ).toBeDisabled()
+    for (const button of screen.getAllByRole('button', {
+      name: 'Reuse settings',
+    })) {
+      expect(button).toBeDisabled()
+    }
+  })
+
   test('opens a selected batch, changes images by keyboard and thumbnails, and restores focus', async () => {
     const user = userEvent.setup()
     render(

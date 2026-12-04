@@ -110,6 +110,7 @@ import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { useGroupLabel } from '@/hooks/use-group-label'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -237,6 +238,7 @@ import {
   type ModelMappingDraftRequest,
 } from '../model-mapping-editor'
 import { ModelRedirectPanel } from '../model-redirect-panel'
+import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 import {
@@ -357,6 +359,7 @@ const SENSITIVE_FORM_FIELDS = [
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',
   'plugin_config',
+  'plugin_routes',
   'plugin_config_draft',
 ] satisfies (keyof ChannelFormValues)[]
 
@@ -448,6 +451,7 @@ export function ChannelMutateDrawer({
   currentRow,
 }: ChannelMutateDrawerProps) {
   const { t, i18n } = useTranslation()
+  const groupLabel = useGroupLabel()
   const queryClient = useQueryClient()
   const { setOpen } = useChannels()
   const currentUser = useAuthStore((s) => s.auth.user)
@@ -804,9 +808,9 @@ export function ChannelMutateDrawer({
     const allGroups = new Set([...groupsData.data, ...(currentGroups || [])])
     return [...allGroups].map((group) => ({
       value: group,
-      label: group,
+      label: groupLabel(group),
     }))
-  }, [groupsData, currentGroups])
+  }, [groupsData, currentGroups, groupLabel])
 
   // Parse current models as array
   const currentModelsArray = useMemo(
@@ -909,6 +913,7 @@ export function ChannelMutateDrawer({
         // Settings belong to the plugin that declared them.
         if (previousKey !== plugin.key) {
           form.setValue('plugin_config', {}, { shouldDirty: true })
+          form.setValue('plugin_routes', {}, { shouldDirty: true })
           form.setValue('plugin_config_draft', null, { shouldDirty: true })
         }
         if (!plugin.responsesWebsocket) {
@@ -5006,6 +5011,12 @@ export function ChannelMutateDrawer({
         }
         routing={
           <>
+            {boundTaskPlugin?.relayRoutes?.length ? (
+              <PluginChannelRoutes
+                routes={boundTaskPlugin.relayRoutes}
+                disabled={sensitiveLocked || isSubmitting}
+              />
+            ) : null}
             {redirectPanelActive ? redirectPanelNotice : modelMappingFields}
             {routingFields}
           </>

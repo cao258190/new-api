@@ -16,9 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
+
+import { useGroupNamesStore } from '@/stores/group-names-store'
+
+afterEach(() => useGroupNamesStore.setState({ names: {} }))
 
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
@@ -62,6 +66,21 @@ function CellHarness(props: {
 }
 
 describe('API key group table cell', () => {
+  test('refreshes a renamed group while preserving its multiplier', async () => {
+    useGroupNamesStore.getState().setNames({ vip: '会员线路' })
+    render(<CellHarness group='vip' ratio={0.8} />)
+    expect(screen.getByText('会员线路')).toBeVisible()
+    act(() => useGroupNamesStore.getState().setNames({ vip: '高速线路' }))
+    expect(screen.getByText('高速线路')).toBeVisible()
+    expect(screen.queryByText('会员线路')).not.toBeInTheDocument()
+    expect(screen.getByText('0.8x')).toBeVisible()
+    await userEvent.tab()
+    expect(
+      await screen.findByText('高速线路', {
+        selector: '[data-slot="tooltip-content"]',
+      })
+    ).toBeVisible()
+  })
   test('keeps the group and compact localized multiplier together with one subtle flowing edge', () => {
     const { container } = render(
       <CellHarness group='auto' ratio='自动' crossGroupRetry />

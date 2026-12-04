@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "vertex-ai", "vidu", "xai"}
+var expectedKeys = []string{"alibaba", "doubao", "google", "gpt-image", "hailuo", "jimeng", "kling", "sora", "sunoapi", "vertex-ai", "vidu", "xai"}
 
 // The built-in request processing plugins and the stage hooks each exports.
 var requestPluginHooks = map[string][]string{
@@ -133,25 +133,28 @@ func TestBuiltInVendorPluginsDeclareNativeRoutesAndLegacyChannelTypes(t *testing
 
 	channelTypes := []struct {
 		value int
-		key   string
+		keys  []string
 	}{
-		{1, "sora"},
-		{36, "sunoapi"},
-		{45, "doubao"},
-		{50, "kling"},
-		{51, "jimeng"},
-		{54, "doubao"},
-		{55, "sora"},
-		{48, "xai"},
+		{1, []string{"sora", "gpt-image"}},
+		{36, []string{"sunoapi"}},
+		{45, []string{"doubao"}},
+		{50, []string{"kling"}},
+		{51, []string{"jimeng"}},
+		{54, []string{"doubao"}},
+		{55, []string{"sora"}},
+		{48, []string{"xai"}},
 	}
 	for _, channelType := range channelTypes {
-		plugin, found := generation.GetByChannelType(channelType.value)
-		require.True(t, found)
-		require.Equal(t, channelType.key, plugin.Meta.Key)
+		plugins := generation.PluginsByChannelType(channelType.value)
+		keys := make([]string, 0, len(plugins))
+		for _, plugin := range plugins {
+			keys = append(keys, plugin.Meta.Key)
+		}
+		assert.ElementsMatch(t, channelType.keys, keys, channelType.value)
 	}
 }
 
-func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
+func TestBuiltInTaskPluginProtocolAndUsageContracts(t *testing.T) {
 	generation := jsplugin.DefaultRegistry.Generation()
 	require.NotNil(t, generation)
 
@@ -180,24 +183,30 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 			plugin, registerErr := registry.RegisterFactory(source, jsplugin.Options{Key: key})
 			require.NoError(t, registerErr)
 
-			var responsesClaim jsplugin.ProtocolClaim
-			foundResponses := false
+			protocol, path := "openai_responses", "/v1/responses"
+			hooks := []string{"decodeRequest", "renderEvents", "renderFinal"}
+			modes := []string{"stream", "sync", "background"}
+			if key == "gpt-image" {
+				protocol, path = jsplugin.ProtocolImageTasks, "/v1/images/tasks"
+				hooks, modes = []string{"decodeRequest", "render"}, nil
+				assert.Equal(t, "none", plugin.Meta.FetchMode)
+			}
+			foundClaim := false
 			for _, claim := range plugin.Meta.Protocols {
-				if claim.Name == "openai_responses" {
-					responsesClaim = claim
-					foundResponses = true
+				if claim.Name == protocol {
+					assert.Equal(t, modes, claim.Supports)
+					foundClaim = true
 					break
 				}
 			}
-			require.True(t, foundResponses, "openai_responses claim must be present")
-			assert.Equal(t, []string{"stream", "sync", "background"}, responsesClaim.Supports)
+			require.True(t, foundClaim, "%s claim must be present", protocol)
 			for _, model := range plugin.Meta.Models {
-				binding, claimed := registry.Generation().LookupEndpoint("POST", "/v1/responses", model)
+				binding, claimed := registry.Generation().LookupEndpoint("POST", path, model)
 				require.True(t, claimed, model)
 				assert.Same(t, plugin, binding.Plugin)
 			}
-			for _, hook := range []string{"decodeRequest", "renderEvents", "renderFinal"} {
-				callable, callableErr := plugin.Engine.HasCallablePath(t.Context(), "protocols", "openai_responses", hook)
+			for _, hook := range hooks {
+				callable, callableErr := plugin.Engine.HasCallablePath(t.Context(), "protocols", protocol, hook)
 				require.NoError(t, callableErr)
 				assert.True(t, callable, hook)
 			}
@@ -239,7 +248,7 @@ func TestBuiltInRequestPluginsExportTheirStageHooks(t *testing.T) {
 	}
 }
 
-func TestBuiltInResponsesDecodersEchoChannelMappedAlias(t *testing.T) {
+func TestBuiltInProtocolDecodersEchoChannelMappedAlias(t *testing.T) {
 	bodyOverrides := map[string]map[string]any{}
 	for _, key := range expectedKeys {
 		t.Run(key, func(t *testing.T) {
@@ -252,11 +261,16 @@ func TestBuiltInResponsesDecodersEchoChannelMappedAlias(t *testing.T) {
 
 			alias := "alias-under-test"
 			upstreamModel := plugin.Meta.Models[0]
+			protocol := "openai_responses"
 			body := map[string]any{"model": alias, "input": "a cat walking on the beach"}
+			if key == "gpt-image" {
+				protocol = jsplugin.ProtocolImageTasks
+				body = map[string]any{"model": alias, "prompt": "a cat walking on the beach"}
+			}
 			if override, ok := bodyOverrides[key]; ok {
 				body = override
 			}
-			value, callErr := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+			value, callErr := plugin.Engine.CallPath(t.Context(), "protocols", []string{protocol, "decodeRequest"}, map[string]any{
 				"model": alias, "upstreamModel": upstreamModel, "stream": false,
 				"body": map[string]any{"kind": "json", "value": body},
 			})

@@ -3,8 +3,10 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -20,6 +22,26 @@ func Playground(c *gin.Context) {
 
 func PlaygroundImage(c *gin.Context) {
 	playgroundRelay(c, types.RelayFormatOpenAIImage, true)
+}
+
+// PlaygroundImageTask queues an image task for the signed-in user. Its
+// temporary token has no row, so admission charges only the user's wallet
+// or subscription.
+func PlaygroundImageTask(c *gin.Context) {
+	if c.GetBool("use_access_token") {
+		respondPluginProtocolError(c, http.StatusForbidden, "access_denied", i18n.T(c, i18n.MsgRelayAccessTokenUnsupported))
+		return
+	}
+	userId := c.GetInt("id")
+	userCache, err := model.GetUserCache(userId)
+	if err != nil {
+		respondPluginProtocolError(c, http.StatusInternalServerError, "user_lookup_failed", "Failed to load user")
+		return
+	}
+	userCache.WriteContext(c)
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	_ = middleware.SetupContextForToken(c, &model.Token{UserId: userId, Name: "playground-" + group, Group: group})
+	CreateImageTask(c)
 }
 
 func playgroundRelay(c *gin.Context, relayFormat types.RelayFormat, imageRequest bool) {

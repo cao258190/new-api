@@ -116,7 +116,9 @@ func redactTaskArtifactAccessQuery() gin.HandlerFunc {
 			strings.HasSuffix(path, "/content")
 		isLegacyVideoContent := strings.HasPrefix(path, "/v1/videos/") &&
 			strings.HasSuffix(path, "/content")
-		if !isArtifactContent && !isLegacyVideoContent {
+		isImageTaskContent := strings.HasPrefix(path, "/v1/images/tasks/") &&
+			strings.Contains(path, "/content/")
+		if !isArtifactContent && !isLegacyVideoContent && !isImageTaskContent {
 			c.Next()
 			return
 		}
@@ -172,8 +174,18 @@ func popTaskArtifactAccessQuery(request *http.Request) (string, bool, bool) {
 // TokenOrTaskArtifactAccessAuth accepts the normal relay API Bearer token or a
 // route-bound capability. Capabilities are verified before any database read.
 func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerFunc {
+	return tokenOrTaskArtifactAccessAuth(taskParam, artifactParam, "", TokenAuth())
+}
+
+// ImageTaskContentAuth accepts a signed URL or the owner's observation token.
+func ImageTaskContentAuth() gin.HandlerFunc {
+	return tokenOrTaskArtifactAccessAuth("task_id", "index", service.ImageTaskArtifactKeyPrefix, TokenAuthForObservation())
+}
+
+func tokenOrTaskArtifactAccessAuth(taskParam, artifactParam, artifactKeyPrefix string, tokenAuth gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
+		c.Header("Referrer-Policy", "no-referrer")
 
 		rawAccess := c.GetString(taskArtifactAccessRawContextKey)
 		present := c.GetBool(taskArtifactAccessPresentContextKey)
@@ -186,12 +198,12 @@ func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerF
 			invalid = invalid || queryInvalid
 		}
 		if !present {
-			TokenAuth()(c)
+			tokenAuth(c)
 			return
 		}
 
 		taskID := c.Param(taskParam)
-		artifactKey := c.Param(artifactParam)
+		artifactKey := artifactKeyPrefix + c.Param(artifactParam)
 		ip := c.ClientIP()
 		if ip == "" {
 			ip = "unknown"

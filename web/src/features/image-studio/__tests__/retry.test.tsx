@@ -37,6 +37,7 @@ vi.mock('../api', () => ({
   getImageGroups: vi.fn(),
   getImageModels: vi.fn(),
   requestImages: vi.fn(),
+  waitForImageTask: vi.fn(),
 }))
 
 vi.mock('../storage', () => ({
@@ -136,6 +137,7 @@ describe('image studio retry', () => {
     vi.mocked(requestImages)
       .mockRejectedValueOnce(new Error('Retry failed'))
       .mockResolvedValueOnce({
+        taskId: 'retry-task',
         revisedPrompt: undefined,
         items: [
           {
@@ -232,7 +234,8 @@ describe('image studio retry', () => {
       retryParams,
       'edit',
       expect.objectContaining({ name: 'retry.png' }),
-      undefined
+      undefined,
+      expect.objectContaining({ onSubmitted: expect.any(Function) })
     )
 
     await user.click(await screen.findByRole('button', { name: 'Generate' }))
@@ -242,7 +245,8 @@ describe('image studio retry', () => {
       currentParams,
       'edit',
       expect.objectContaining({ name: 'current.png' }),
-      undefined
+      undefined,
+      expect.objectContaining({ onSubmitted: expect.any(Function) })
     )
     expect(
       within(uploadArea).getByRole('img', { name: 'Reference image' })
@@ -287,7 +291,8 @@ describe('image studio retry', () => {
       currentParams,
       'generate',
       undefined,
-      undefined
+      undefined,
+      expect.objectContaining({ onSubmitted: expect.any(Function) })
     )
   })
 })
