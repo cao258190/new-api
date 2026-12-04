@@ -17,19 +17,24 @@ func reserveImageTaskQuota(tx *gorm.DB, job *ImageJob, task *Task, preference st
 		return nil
 	}
 	now := getDBTimestampTx(tx)
-	var token Token
-	if err := lockForUpdate(tx).Select("id", "status", "expired_time", "unlimited_quota", "remain_quota", "used_quota").
-		Where("id = ? AND user_id = ?", task.PrivateData.TokenId, task.UserId).Take(&token).Error; err != nil {
-		return err
-	}
-	if token.Status != common.TokenStatusEnabled || token.ExpiredTime != -1 && token.ExpiredTime <= now ||
-		!token.UnlimitedQuota && token.RemainQuota < quota || token.UsedQuota > math.MaxInt-quota {
-		return ErrImageTaskQuota
-	}
-	if err := tx.Model(&token).Updates(map[string]any{
-		"remain_quota": gorm.Expr("remain_quota - ?", quota), "used_quota": gorm.Expr("used_quota + ?", quota), "accessed_time": now,
-	}).Error; err != nil {
-		return err
+	// A dashboard task runs under the signed-in session and has no token row.
+	// Like a synchronous dashboard request, only the wallet or subscription
+	// funds it; settlement already skips a missing token.
+	if task.PrivateData.TokenId > 0 {
+		var token Token
+		if err := lockForUpdate(tx).Select("id", "status", "expired_time", "unlimited_quota", "remain_quota", "used_quota").
+			Where("id = ? AND user_id = ?", task.PrivateData.TokenId, task.UserId).Take(&token).Error; err != nil {
+			return err
+		}
+		if token.Status != common.TokenStatusEnabled || token.ExpiredTime != -1 && token.ExpiredTime <= now ||
+			!token.UnlimitedQuota && token.RemainQuota < quota || token.UsedQuota > math.MaxInt-quota {
+			return ErrImageTaskQuota
+		}
+		if err := tx.Model(&token).Updates(map[string]any{
+			"remain_quota": gorm.Expr("remain_quota - ?", quota), "used_quota": gorm.Expr("used_quota + ?", quota), "accessed_time": now,
+		}).Error; err != nil {
+			return err
+		}
 	}
 
 	preference = common.NormalizeBillingPreference(preference)

@@ -20,6 +20,12 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 
 import type { ImageStudioParams } from '../types'
 
@@ -36,12 +42,30 @@ type ImageUploadProps = {
   removeLabel: string
   onChange: (file?: File) => void
   onRemove: () => void
+  /** Explains why the picker is blocked; the button stays focusable to show it. */
+  disabledHint?: string
 }
 
 /** Render an accessible image picker with its optional local preview. */
 export function ImageUpload(props: ImageUploadProps) {
   const { t } = useTranslation()
   const inputRef = useRef<HTMLInputElement>(null)
+  const blocked = Boolean(props.disabledHint)
+  const uploadButton = (
+    <Button
+      aria-disabled={blocked || undefined}
+      aria-label={props.label || t('Upload image')}
+      className={cn(blocked && 'cursor-not-allowed opacity-50')}
+      onClick={() => {
+        if (!blocked) inputRef.current?.click()
+      }}
+      size='icon'
+      type='button'
+      variant='outline'
+    >
+      <Upload />
+    </Button>
+  )
 
   return (
     <div className='flex items-center gap-2'>
@@ -58,15 +82,14 @@ export function ImageUpload(props: ImageUploadProps) {
         tabIndex={-1}
         type='file'
       />
-      <Button
-        aria-label={props.label || t('Upload image')}
-        onClick={() => inputRef.current?.click()}
-        size='icon'
-        type='button'
-        variant='outline'
-      >
-        <Upload />
-      </Button>
+      {blocked ? (
+        <Tooltip>
+          <TooltipTrigger render={uploadButton} />
+          <TooltipContent>{props.disabledHint}</TooltipContent>
+        </Tooltip>
+      ) : (
+        uploadButton
+      )}
       {props.preview && (
         <div className='relative'>
           <img

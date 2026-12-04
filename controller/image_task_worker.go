@@ -367,6 +367,15 @@ func commitImageTask(c *gin.Context, job *model.ImageJob, task *model.Task, info
 		return
 	}
 	discardImageTaskInput(task.TaskID)
+	// Keep the free images that were stored; a failure keeps none.
+	storedImages := 0
+	if task.Status == model.TaskStatusSuccess {
+		var stored imageTaskStoredResult
+		if common.Unmarshal(task.Data, &stored) == nil {
+			storedImages = len(stored.Images)
+		}
+	}
+	service.FinalizeImageStudioTaskQuota(task, storedImages)
 	if task.Status == model.TaskStatusSuccess {
 		info.PriceData.Quota = task.Quota
 		service.LogTaskConsumption(c, info, task)

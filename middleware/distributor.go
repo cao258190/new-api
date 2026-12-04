@@ -40,8 +40,10 @@ func PlaygroundImageRequest() gin.HandlerFunc {
 			c.Request.URL.Path = "/v1/images/generations"
 		case "/pg/images/edits":
 			c.Request.URL.Path = "/v1/images/edits"
+		case "/pg/images/tasks":
+			c.Request.URL.Path = "/v1/images/tasks"
 		}
-		if c.Request.URL.Path == "/v1/images/generations" || c.Request.URL.Path == "/v1/images/edits" {
+		if slices.Contains([]string{"/v1/images/generations", "/v1/images/edits", "/v1/images/tasks"}, c.Request.URL.Path) {
 			common.SetContextKey(c, constant.ContextKeyIsPlayground, true)
 			c.Request.URL.RawPath = ""
 		}

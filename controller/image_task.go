@@ -128,6 +128,18 @@ func CreateImageTask(c *gin.Context) {
 		respondPluginProtocolError(c, http.StatusInternalServerError, "task_protocol_error", "Failed to initialize image task")
 		return
 	}
+	if info.IsPlayground && info.UsingGroup == service.ImageStudioFreeImageGroup {
+		info.IsImageStudioFree = true
+	}
+	// A free image reservation moves to the task once the job is published.
+	// Every other outcome returns the reserved images to the daily quota.
+	published := false
+	defer func() {
+		if !published && info.ImageStudioQuotaReservation != nil {
+			_ = service.ReleaseImageStudioFreeImages(info.ImageStudioQuotaReservation)
+			info.ImageStudioQuotaReservation = nil
+		}
+	}()
 	info.OriginModelName, info.Action, info.IsStream = pinned.Model, c.GetString("task_action"), false
 	changed, ingressSteps, ingressRecord, ingressErr := requestplugin.SubmitIngress(c, types.RelayFormatOpenAIImage, pinned.Model)
 	info.SetRequestPluginIngress(ingressSteps, ingressRecord)
@@ -169,6 +181,7 @@ func CreateImageTask(c *gin.Context) {
 		TieredSnapshot: info.TieredBillingSnapshot,
 	}
 	task.PrivateData.RequestPlugins = requestplugin.TaskReport(c, info)
+	task.PrivateData.ImageStudioQuotaReservation = info.ImageStudioQuotaReservation
 	id, _ := common.GetContextKeyType[imageTaskRequestID](c, "image_task_request_id")
 	if id.key == "" {
 		id.key = fmt.Sprintf("%x", sha256.Sum256([]byte(task.TaskID+"\x00")))
@@ -206,13 +219,16 @@ func CreateImageTask(c *gin.Context) {
 		return
 	case err != nil:
 		// A connection can fail while receiving a successful COMMIT. Keep
-		// the spool until cleanup can confirm no record owns it.
+		// the spool until cleanup can confirm no record owns it, and keep the
+		// free reservation, which a committed task would still settle.
+		published = true
 		logger.LogError(c, common.LogText("could not commit image task %s", task.TaskID))
 		respondPluginProtocolError(c, http.StatusInternalServerError, "task_insert_failed", "Failed to persist image task")
 		return
 	case !inserted:
 		discardImageTaskInput(task.TaskID)
 	default:
+		published = true
 		requestplugin.TaskCreated(c)
 		wakeImageTaskWorker()
 	}

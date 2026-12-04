@@ -98,13 +98,18 @@ func TestPlaygroundImageRoutesRequireDashboardAuthentication(t *testing.T) {
 	engine := gin.New()
 	SetRelayRouter(engine)
 
-	for _, path := range []string{"/pg/images/generations", "/pg/images/edits"} {
-		t.Run(path, func(t *testing.T) {
-			rule, ok := middleware.AccessTokenRouteRule("POST " + path)
+	for _, route := range []struct{ method, rule, path string }{
+		{http.MethodPost, "/pg/images/generations", "/pg/images/generations"},
+		{http.MethodPost, "/pg/images/edits", "/pg/images/edits"},
+		{http.MethodPost, "/pg/images/tasks", "/pg/images/tasks"},
+		{http.MethodGet, "/pg/images/tasks/:task_id", "/pg/images/tasks/task_sample"},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			rule, ok := middleware.AccessTokenRouteRule(route.method + " " + route.rule)
 			require.True(t, ok)
 			assert.Equal(t, "session", rule.Kind())
 
-			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"gpt-image-1","prompt":"a kite"}`))
+			request := httptest.NewRequest(route.method, route.path, strings.NewReader(`{"model":"gpt-image-1","prompt":"a kite"}`))
 			request.Header.Set("Content-Type", "application/json")
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, request)

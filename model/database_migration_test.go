@@ -243,6 +243,57 @@ func TestDatabaseMigrationLifecycle(t *testing.T) {
 			assertQuota(930)
 		}
 	})
+
+	// Dashboard tasks run under the signed-in session with a temporary token
+	// that has no row. Admission and settlement then use only the wallet.
+	t.Run("image task without a token row", func(t *testing.T) {
+		ctx := t.Context()
+		buyer := User{Username: "image-session-test", AffCode: "image-session-test", Status: common.UserStatusEnabled, Quota: 500}
+		require.NoError(t, DB.Create(&buyer).Error)
+		t.Cleanup(func() {
+			assert.NoError(t, DB.Where("user_id = ?", buyer.Id).Delete(&ImageJob{}).Error)
+			assert.NoError(t, DB.Where("user_id = ?", buyer.Id).Delete(&Task{}).Error)
+			assert.NoError(t, DB.Unscoped().Delete(&buyer).Error)
+		})
+		walletQuota := func() int {
+			t.Helper()
+			var loaded User
+			require.NoError(t, DB.First(&loaded, buyer.Id).Error)
+			return loaded.Quota
+		}
+		now := time.Now().Unix()
+
+		oversized := &ImageJob{PublicID: "image-session-oversized", UserID: buyer.Id, DedupeKey: "image-session-oversized", RequestHash: "request", State: ImageJobQueued, RunAfter: now}
+		oversizedTask := &Task{TaskID: oversized.PublicID, Platform: ImageTaskPlatform, UserId: buyer.Id, Status: TaskStatusQueued, Quota: 501}
+		inserted, err := EnqueueImageJob(ctx, oversized, oversizedTask, "wallet_only")
+		require.ErrorIs(t, err, ErrImageTaskQuota)
+		assert.False(t, inserted)
+		assert.Equal(t, 500, walletQuota(), "a rejected task must not charge the wallet")
+
+		job := &ImageJob{PublicID: "image-session-test", UserID: buyer.Id, DedupeKey: "image-session-test", RequestHash: "request", State: ImageJobQueued, RunAfter: now}
+		task := &Task{TaskID: job.PublicID, Platform: ImageTaskPlatform, UserId: buyer.Id, Status: TaskStatusQueued, Quota: 100}
+		inserted, err = EnqueueImageJob(ctx, job, task, "wallet_only")
+		require.NoError(t, err)
+		require.True(t, inserted)
+		assert.Equal(t, 400, walletQuota())
+
+		claimed, err := ClaimImageJob(ctx, now, time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		require.Equal(t, job.PublicID, claimed.PublicID)
+		require.NoError(t, SetImageJobSending(ctx, claimed, task))
+		task.Status = TaskStatusSuccess
+		task.SetData(map[string]bool{"stored": true})
+		committed, err := CommitImageJob(ctx, claimed, task, ImageJobDone, 0, 60)
+		require.NoError(t, err)
+		require.True(t, committed)
+
+		stored, err := FindImageTask(ctx, buyer.Id, job.PublicID)
+		require.NoError(t, err)
+		assert.Equal(t, 60, stored.Quota)
+		assert.Equal(t, "wallet", stored.PrivateData.BillingSource)
+		assert.Equal(t, 440, walletQuota(), "settlement refunds the unused reservation to the wallet")
+	})
 }
 
 // migrationFixtureDSN creates only explicitly named disposable test databases.

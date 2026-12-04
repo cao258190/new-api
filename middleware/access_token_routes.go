@@ -317,6 +317,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /pg/chat/completions":                accessTokenSessionRule,
 	"POST /pg/images/edits":                    accessTokenSessionRule,
 	"POST /pg/images/generations":              accessTokenSessionRule,
+	"POST /pg/images/tasks":                    accessTokenSessionRule,
+	"GET /pg/images/tasks/:task_id":            accessTokenSessionRule,
 	"GET /api/image-studio/admin/quota":        accessTokenSessionRule,
 	"PUT /api/image-studio/admin/quota":        accessTokenSessionRule,
 	"POST /api/image-studio/admin/quota/reset": accessTokenSessionRule,

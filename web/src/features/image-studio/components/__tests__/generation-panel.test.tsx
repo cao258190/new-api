@@ -8,7 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 */
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { useState, type ComponentProps } from 'react'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { ImageStudioParams } from '../../types'
@@ -30,8 +30,32 @@ const params: ImageStudioParams = {
   watermark: false,
 }
 
+/** Render a ready panel with one model; returns the props to inspect callbacks. */
+function renderPanel(
+  overrides: Partial<ComponentProps<typeof GenerationPanel>> = {}
+) {
+  const props: ComponentProps<typeof GenerationPanel> = {
+    groups: [],
+    inputPreview: '',
+    isGenerating: false,
+    isOptionsLoading: false,
+    maskPreview: '',
+    models: [{ label: 'gpt-image-1', value: 'gpt-image-1' }],
+    onGenerate: vi.fn(),
+    onInputImageChange: vi.fn(),
+    onMaskChange: vi.fn(),
+    onParamChange: vi.fn(),
+    onRemoveInput: vi.fn(),
+    onRemoveMask: vi.fn(),
+    params,
+    ...overrides,
+  }
+  render(<GenerationPanel {...props} />)
+  return props
+}
+
 describe('image studio generation panel', () => {
-  test('reference upload is always available and reveals mask upload after a reference is selected', () => {
+  test('reference upload is always available and mask upload is blocked until a reference is selected', () => {
     const onInputImageChange = vi.fn()
     const reference = new File(['image'], 'reference.png', {
       type: 'image/png',
@@ -59,9 +83,14 @@ describe('image studio generation panel', () => {
     expect(
       screen.getByRole('button', { name: 'Upload reference image' })
     ).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Upload mask' })).toBeNull()
-    const referenceInput =
-      container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(screen.getByRole('button', { name: 'Upload mask' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
+    const fileInputs =
+      container.querySelectorAll<HTMLInputElement>('input[type="file"]')
+    expect(fileInputs).toHaveLength(2)
+    const referenceInput = fileInputs[0]
     if (!referenceInput) {
       throw new Error('Reference image input was not rendered')
     }
@@ -91,11 +120,95 @@ describe('image studio generation panel', () => {
         params={params}
       />
     )
-    expect(screen.getByRole('button', { name: 'Upload mask' })).toBeVisible()
-    const fileInputs =
-      container.querySelectorAll<HTMLInputElement>('input[type="file"]')
-    expect(fileInputs).toHaveLength(2)
+    expect(
+      screen.getByRole('button', { name: 'Upload mask' })
+    ).not.toHaveAttribute('aria-disabled')
+    expect(screen.getByText('Image to image')).toBeVisible()
     expect(fileInputs[1]).toHaveAttribute('accept', 'image/png')
+  })
+
+  test('Ctrl+Enter in the prompt starts generation and plain Enter does not', () => {
+    const props = renderPanel()
+    const prompt = screen.getByRole('textbox', { name: 'Prompt' })
+
+    fireEvent.keyDown(prompt, { key: 'Enter' })
+    expect(props.onGenerate).not.toHaveBeenCalled()
+    fireEvent.keyDown(prompt, { key: 'Enter', ctrlKey: true })
+    expect(props.onGenerate).toHaveBeenCalledOnce()
+  })
+
+  test('Ctrl+Enter does not generate while group models are loading', () => {
+    const props = renderPanel({ isOptionsLoading: true })
+
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Prompt' }), {
+      key: 'Enter',
+      ctrlKey: true,
+    })
+    expect(props.onGenerate).not.toHaveBeenCalled()
+  })
+
+  test('pasting an image into the prompt adds it as the reference image', () => {
+    const props = renderPanel()
+    const prompt = screen.getByRole('textbox', { name: 'Prompt' })
+    const image = new File(['image'], 'pasted.png', { type: 'image/png' })
+
+    fireEvent.paste(prompt, { clipboardData: { files: [] } })
+    expect(props.onInputImageChange).not.toHaveBeenCalled()
+    fireEvent.paste(prompt, { clipboardData: { files: [image] } })
+    expect(props.onInputImageChange).toHaveBeenCalledWith(image)
+  })
+
+  test('dropping an image on the panel adds it as the reference image', () => {
+    const props = renderPanel()
+    const prompt = screen.getByRole('textbox', { name: 'Prompt' })
+    const image = new File(['image'], 'dropped.webp', { type: 'image/webp' })
+
+    fireEvent.dragEnter(prompt, {
+      dataTransfer: { types: ['Files'], files: [] },
+    })
+    expect(
+      screen.getByText('Drop an image to use it as a reference')
+    ).toBeInTheDocument()
+    fireEvent.drop(prompt, {
+      dataTransfer: { types: ['Files'], files: [image] },
+    })
+
+    expect(props.onInputImageChange).toHaveBeenCalledWith(image)
+    expect(
+      screen.queryByText('Drop an image to use it as a reference')
+    ).not.toBeInTheDocument()
+  })
+
+  test('dropping is ignored while a generation is running', () => {
+    const props = renderPanel({ isGenerating: true })
+    const prompt = screen.getByRole('textbox', { name: 'Prompt' })
+    const image = new File(['image'], 'dropped.png', { type: 'image/png' })
+
+    fireEvent.dragEnter(prompt, {
+      dataTransfer: { types: ['Files'], files: [] },
+    })
+    fireEvent.drop(prompt, {
+      dataTransfer: { types: ['Files'], files: [image] },
+    })
+
+    expect(props.onInputImageChange).not.toHaveBeenCalled()
+  })
+
+  test('quick ratio, count, and quality choices update the request parameters', () => {
+    const props = renderPanel()
+
+    expect(screen.getByRole('button', { name: '1:1' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    fireEvent.click(screen.getByRole('button', { name: '3:2' }))
+    expect(props.onParamChange).toHaveBeenCalledWith('size', '1536x1024')
+    fireEvent.click(screen.getByRole('button', { name: '×2' }))
+    expect(props.onParamChange).toHaveBeenCalledWith('n', 2)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Quality' }), {
+      target: { value: 'high' },
+    })
+    expect(props.onParamChange).toHaveBeenCalledWith('quality', 'high')
   })
 
   test('text-to-image generation does not require a mode selection or upload', () => {
