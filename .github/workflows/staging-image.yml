@@ -15,15 +15,15 @@ concurrency:
 # Reuse local frontend and accounting checks; verify affected Go paths on Linux.
 # Production publishing remains a separate, protected registry workflow.
 env:
-  SOURCE_SHA: c33e69bc822c94fc73dda2115c86ff015fa410e2
-  UPSTREAM_SHA: c9c6da2786b6a0912215127e78e28fbc6650c85f
-  RELEASE_VERSION: custom-v2026.11.19.8-rc.1
-  IMAGE_REF: new-api-staging:custom-v2026.11.19.8-rc.1
+  SOURCE_SHA: dbb77675d97f0a3aa9c8a04cc2f7673ac32601d0
+  UPSTREAM_SHA: b6977863258161e6f8e3a574c39d55920a2034ac
+  RELEASE_VERSION: custom-v2026.12.06.3-rc.1
+  IMAGE_REF: new-api-staging:custom-v2026.12.06.3-rc.1
 
 jobs:
   verify:
     name: Verify stream start and response regression
-    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/request-plugin-usage-rewrite'
+    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/responses-space-first-token'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -59,7 +59,7 @@ jobs:
           go build ./...
           go test ./dto ./relayconvert/...
   build:
-    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/request-plugin-usage-rewrite'
+    if: github.repository == 'cao258190/new-api' && github.ref == 'refs/heads/codex/responses-space-first-token'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -131,7 +131,7 @@ jobs:
           jq -n --arg version "$RELEASE_VERSION" --arg image "$IMAGE_REF" --arg id "$image_id" \
             --arg source "$(git rev-parse HEAD)" --arg upstream "$UPSTREAM_SHA" \
             --arg workflow_sha "$GITHUB_SHA" --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{version:$version,image_ref:$image,image_id:$id,source_sha:$source,upstream_sha:$upstream,workflow_sha:$workflow_sha,platform:"linux/amd64",run_url:$run_url,purpose:"isolated staging only",tests:{local:"requestplugin, requestpatch, plugins, channel, relay/common and service tests passed; Responses text, reasoning, tool-call output, input replay and failure cases passed",frontend:"typecheck and 14 config-form tests passed; existing schema form reused; changed plugin lint/format passed; production frontend built in this image",linux_regression:"separate Verify stream start and response regression job plus focused stream-start race test; require overall run success",database_matrix:"not rerun: no schema, query or driver changes",image_smoke:"passed"},security_scanning:{enabled:false,policy:"existing isolated staging policy"}}' \
+            '{version:$version,image_ref:$image,image_id:$id,source_sha:$source,upstream_sha:$upstream,workflow_sha:$workflow_sha,platform:"linux/amd64",run_url:$run_url,purpose:"isolated staging only",tests:{local:"go test ./pkg/requestpatch ./relay/requestplugin ./relay/channel/openai ./plugins -count=1 and pluginkit go build ./... passed",frontend:"production frontend built in this image; frontend typecheck and tests not run because no frontend source changed",linux_regression:"separate Verify stream start and response regression job plus focused stream-start race test; require overall run success",database_matrix:"not rerun: no schema, query or driver changes",image_smoke:"passed"},security_scanning:{enabled:false,policy:"existing isolated staging policy"}}' \
             > "$RUNNER_TEMP/release/release.json"
           docker save "$IMAGE_REF" | gzip -1 > "$RUNNER_TEMP/release/image.tar.gz"
           cd "$RUNNER_TEMP/release"
