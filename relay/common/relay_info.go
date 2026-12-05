@@ -99,7 +99,9 @@ type RelayInfo struct {
 	// RequestPluginStreamStart sends upstream immediately; a delayed start
 	// event yields to the first upstream bytes and never holds real content.
 	RequestPluginStreamStart func(*http.Request, func(*http.Request) (*http.Response, error)) (*http.Response, error)
-	isFirstResponse          bool
+	// RequestPluginStreamFilter scopes fake-output handling to this plugin-managed stream.
+	RequestPluginStreamFilter bool
+	isFirstResponse           bool
 	//SendLastReasoningResponse bool
 	IsStream                    bool
 	IsGeminiBatchEmbedding      bool
@@ -321,6 +323,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ChatToGeminiStreamState = nil
 	info.RequestPluginHeaders = nil
 	info.RequestPluginStreamStart = nil
+	info.RequestPluginStreamFilter = false
 	info.ResponseUsageRewrite = nil
 	info.ResponseUsageAudit = nil
 	info.ResponseUsageOriginal = nil

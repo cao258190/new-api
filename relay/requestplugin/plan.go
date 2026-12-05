@@ -534,6 +534,9 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 			if call.Format == string(types.RelayFormatTask) || p.submission != nil {
 				return change{}, errorInvalidEffect, fmt.Errorf("stream.start requires an HTTP text relay")
 			}
+			if effect.FilterUpstreamPlaceholders && plugin.Meta.Key != "first-token-optimization" {
+				return change{}, errorInvalidEffect, fmt.Errorf("filterUpstreamPlaceholders is reserved for the first-token-optimization plugin")
+			}
 			next.streamStart = &effects[index]
 		case requestpatch.EffectReasoningSet:
 			if effort, err := reasoning.ParseEffort(effect.Effort); err != nil || effort == "" {

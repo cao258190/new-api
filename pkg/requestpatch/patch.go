@@ -74,6 +74,8 @@ type Effect struct {
 	CompleteOutputItem bool
 	// SpaceToken emits one assistant output space in the synthetic item for either protocol.
 	SpaceToken bool
+	// FilterUpstreamPlaceholders enables first-token filtering for the plugin-managed stream only.
+	FilterUpstreamPlaceholders bool
 }
 
 // Operation is one RFC 6902 operation.
@@ -121,7 +123,7 @@ func decodeEffects(data []byte, allowed ...string) ([]Effect, error) {
 		}
 		switch effect.Type {
 		case EffectStreamStart:
-			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "timing", "delayMs", "outputItem", "completeOutputItem", "spaceToken"); err != nil {
+			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "timing", "delayMs", "outputItem", "completeOutputItem", "spaceToken", "filterUpstreamPlaceholders"); err != nil {
 				return nil, err
 			}
 			if err = decodeString(members["timing"], &effect.Timing); err != nil || !slices.Contains([]string{"before_upstream", "after_connect"}, effect.Timing) {
@@ -145,6 +147,11 @@ func decodeEffects(data []byte, allowed ...string) ([]Effect, error) {
 			if raw, ok := members["spaceToken"]; ok {
 				if isNull(raw) || common.Unmarshal(raw, &effect.SpaceToken) != nil {
 					return nil, fmt.Errorf("effects[%d].spaceToken must be a boolean", index)
+				}
+			}
+			if raw, ok := members["filterUpstreamPlaceholders"]; ok {
+				if isNull(raw) || common.Unmarshal(raw, &effect.FilterUpstreamPlaceholders) != nil {
+					return nil, fmt.Errorf("effects[%d].filterUpstreamPlaceholders must be a boolean", index)
 				}
 			}
 			if effect.CompleteOutputItem && !effect.OutputItem {

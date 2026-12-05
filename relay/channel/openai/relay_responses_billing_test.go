@@ -102,7 +102,7 @@ func (w *responsesLifecycleWriter) FlushError() error {
 	return w.flushErr
 }
 
-func TestOaiResponsesStreamHandlerFiltersPlaceholderFirstToken(t *testing.T) {
+func TestOaiResponsesStreamHandlerPreservesPlaceholderFramesWithoutPlugin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -140,11 +140,11 @@ func TestOaiResponsesStreamHandlerFiltersPlaceholderFirstToken(t *testing.T) {
 	assert.Equal(t, 7, usage.PromptTokens)
 	assert.Equal(t, 5, usage.CompletionTokens)
 	assert.Equal(t, 12, usage.TotalTokens)
-	assert.True(t, info.HasSendResponse(), "first response time should latch on the real text delta")
+	assert.True(t, info.HasSendResponse(), "unmanaged streams keep the upstream start frame unchanged")
 
 	body := w.Body.String()
-	assert.NotContains(t, body, "msg_ft_fake")
-	assert.NotContains(t, body, `"delta":" "`)
+	assert.Contains(t, body, "msg_ft_fake")
+	assert.Contains(t, body, `"delta":" "`)
 	assert.Contains(t, body, `"delta":"Hello"`)
 
 	var sequenceNumbers []float64
@@ -164,14 +164,18 @@ func TestOaiResponsesStreamHandlerFiltersPlaceholderFirstToken(t *testing.T) {
 			if event["type"] == "response.completed" {
 				response := event["response"].(map[string]any)
 				output := response["output"].([]any)
-				require.Len(t, output, 1)
-				assert.Equal(t, "msg_real", output[0].(map[string]any)["id"])
+				require.Len(t, output, 2)
+				assert.Equal(t, "msg_ft_fake", output[0].(map[string]any)["id"])
+				assert.Equal(t, "msg_real", output[1].(map[string]any)["id"])
 			}
 		}
 	}
-	assert.Equal(t, []float64{0, 1, 2, 3, 4}, sequenceNumbers)
+	assert.Equal(t, []float64{0, 1, 2, 3, 4, 5, 6}, sequenceNumbers)
 	assert.False(t, hasResponsesStreamOutput(`{"type":"response.output_text.delta","item_id":"msg_ft_fake","delta":" "}`))
 	assert.True(t, hasResponsesStreamOutput(`{"type":"response.output_text.delta","item_id":"msg_real","delta":" "}`))
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.output_item.added","item":{"id":"msg_ft_fake","type":"message","role":"assistant","content":[]}}`))
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.output_item.added","item":{"id":"msg_real","type":"message","role":"assistant","content":[]}}`))
+	assert.True(t, hasResponsesStreamOutput(`{"type":"response.output_item.added","item":{"id":"fc_real","type":"function_call","name":"weather"}}`))
 }
 
 func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
