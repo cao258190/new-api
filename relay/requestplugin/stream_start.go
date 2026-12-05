@@ -28,22 +28,29 @@ import (
 // writer sits below reply checks and above report capture, so it preserves the
 // checks and reports the exact frames the client received, across retries.
 type streamStart struct {
-	c                  *gin.Context
-	info               *relaycommon.RelayInfo
-	writer             *streamStartWriter
-	timing             string
-	delay              time.Duration
-	skipped            bool
-	id                 string
-	created            int64
-	sent               bool
-	sequence           int
-	upstreamID         string
-	outputItem         bool
-	completeOutputItem bool
-	spaceToken         bool
-	itemID             string
-	itemDone           bool
+	c                          *gin.Context
+	info                       *relaycommon.RelayInfo
+	writer                     *streamStartWriter
+	timing                     string
+	delay                      time.Duration
+	skipped                    bool
+	id                         string
+	created                    int64
+	sent                       bool
+	sequence                   int
+	upstreamID                 string
+	outputItem                 bool
+	completeOutputItem         bool
+	spaceToken                 bool
+	filterUpstreamPlaceholders bool
+	itemID                     string
+	itemDone                   bool
+	upstreamPlaceholderIDs     map[string]struct{}
+	upstreamPlaceholderIndexes map[int64]struct{}
+	bufferedResponseFrames     [][]byte
+	bufferedResponseBytes      int
+	responsesOutputReleased    bool
+	chatOutputStarted          bool
 }
 
 // streamStartBody restores the byte used to arbitrate the delayed start and
@@ -107,23 +114,35 @@ func (p *Plan) attachStreamStart(c *gin.Context, info *relaycommon.RelayInfo, ef
 	// A fresh attempt cannot inherit a policy from a channel that failed. If a
 	// start already went out, the same writer must still normalize its output.
 	info.RequestPluginStreamStart = nil
+	info.RequestPluginStreamFilter = false
 	if p.stream == nil || p.socket || p.submission != nil || !streamStartEndpoint(info) {
 		return
 	}
 	s := p.stream
 	s.info, s.timing, s.delay = info, "", 0
+	if !s.sent {
+		s.filterUpstreamPlaceholders = false
+	}
 	if effect != nil {
 		s.timing, s.delay = effect.Timing, time.Duration(effect.DelayMS)*time.Millisecond
 		s.outputItem = effect.OutputItem
 		s.completeOutputItem = effect.CompleteOutputItem
+		s.filterUpstreamPlaceholders = s.filterUpstreamPlaceholders || effect.FilterUpstreamPlaceholders
 		if !s.sent {
 			s.spaceToken = effect.SpaceToken
 		}
 	} else if !s.sent {
 		s.spaceToken = false
 	}
+	info.RequestPluginStreamFilter = s.filterUpstreamPlaceholders
 	if !c.GetBool("request_plugin_stream_payload_sent") {
 		s.upstreamID = ""
+		s.upstreamPlaceholderIDs = nil
+		s.upstreamPlaceholderIndexes = nil
+		s.bufferedResponseFrames = nil
+		s.bufferedResponseBytes = 0
+		s.responsesOutputReleased = false
+		s.chatOutputStarted = false
 	}
 	if s.timing == "" || s.sent || s.skipped {
 		return
@@ -311,6 +330,14 @@ func (s *streamStart) start(resp *http.Response) error {
 			frame += "event: response.output_item.added\ndata: " + string(raw) + "\n\n"
 			sequence++
 			if s.spaceToken {
+				raw, err = common.Marshal(gin.H{"type": "response.content_part.added", "sequence_number": sequence,
+					"item_id": s.itemID, "output_index": 0, "content_index": 0,
+					"part": gin.H{"type": "output_text", "text": "", "annotations": []any{}}})
+				if err != nil {
+					return err
+				}
+				frame += "event: response.content_part.added\ndata: " + string(raw) + "\n\n"
+				sequence++
 				raw, err = common.Marshal(gin.H{"type": "response.output_text.delta", "sequence_number": sequence,
 					"output_index": 0, "content_index": 0, "item_id": s.itemID, "delta": " "})
 				if err != nil {
@@ -410,6 +437,10 @@ func FinishStreamStart(c *gin.Context) *types.NewAPIError {
 	if err == nil && len(bytes.TrimSpace(w.pending)) > 0 {
 		err = errors.New("incomplete event in response stream")
 	}
+	if err == nil && len(w.state.bufferedResponseFrames) > 0 {
+		err = w.flushBufferedResponses()
+		w.state.responsesOutputReleased = err == nil
+	}
 	w.err, w.pending = nil, nil
 	if err == nil {
 		return nil
@@ -450,6 +481,104 @@ func (w *streamStartWriter) FlushError() error {
 	return w.err
 }
 
+func responseFrameHasOutput(root gjson.Result) bool {
+	switch root.Get("type").Str {
+	case "response.output_text.delta", "response.refusal.delta", "response.reasoning_summary_text.delta",
+		"response.reasoning_text.delta", "response.function_call_arguments.delta",
+		"response.custom_tool_call_input.delta", "response.audio.delta", "response.audio_transcript.delta",
+		"response.image_generation_call.partial_image":
+		return root.Get("delta").Str != "" || root.Get("partial_image_b64").Str != ""
+	case "response.output_item.added", "response.output_item.done":
+		item := root.Get("item")
+		if item.Get("type").Str != "message" {
+			return item.Get("type").Str != ""
+		}
+		for _, part := range item.Get("content").Array() {
+			if part.Get("text").Str != "" {
+				return true
+			}
+		}
+		return false
+	case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func chatFrameHasOutput(root gjson.Result) bool {
+	choices := root.Get("choices").Array()
+	if len(choices) == 0 {
+		return true
+	}
+	for _, choice := range choices {
+		if choice.Get("finish_reason").Exists() && choice.Get("finish_reason").Type != gjson.Null {
+			return true
+		}
+		if choice.Get("text").Str != "" {
+			return true
+		}
+		for name, value := range choice.Get("delta").Map() {
+			if name == "role" {
+				continue
+			}
+			if value.Type == gjson.String && value.Str == "" || value.Type == gjson.Null {
+				continue
+			}
+			if value.IsArray() && len(value.Array()) == 0 || value.IsObject() && len(value.Map()) == 0 {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (w *streamStartWriter) bufferResponsesFrame(frame []byte) error {
+	limit := 128 << 20
+	if maxMB := constant.StreamScannerMaxBufferMB; maxMB > 0 {
+		limit = maxMB << 20
+	}
+	if len(frame) > limit-w.state.bufferedResponseBytes {
+		return errors.New("buffered Responses start events exceed the stream buffer limit")
+	}
+	w.state.bufferedResponseFrames = append(w.state.bufferedResponseFrames, bytes.Clone(frame))
+	w.state.bufferedResponseBytes += len(frame)
+	return nil
+}
+
+func (w *streamStartWriter) flushBufferedResponses() error {
+	for _, frame := range w.state.bufferedResponseFrames {
+		if _, err := w.ResponseWriter.Write(frame); err != nil {
+			return err
+		}
+	}
+	if len(w.state.bufferedResponseFrames) > 0 {
+		w.state.c.Set("request_plugin_stream_payload_sent", true)
+	}
+	w.state.bufferedResponseFrames = nil
+	w.state.bufferedResponseBytes = 0
+	return nil
+}
+
+func replaceSSEData(frame, data []byte) []byte {
+	var output bytes.Buffer
+	inserted := false
+	for line := range bytes.Lines(frame) {
+		if bytes.HasPrefix(line, []byte("data:")) {
+			if !inserted {
+				output.WriteString("data: ")
+				output.Write(data)
+				output.WriteByte('\n')
+				inserted = true
+			}
+		} else {
+			output.Write(line)
+		}
+	}
+	return output.Bytes()
+}
+
 // frame preserves upstream payloads and item identity. A requested empty item
 // takes index zero; real indices shift together and terminal snapshots include it.
 func (w *streamStartWriter) frame(frame []byte) error {
@@ -464,6 +593,12 @@ func (w *streamStartWriter) frame(frame []byte) error {
 		}
 	}
 	if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
+		if s.filterUpstreamPlaceholders && s.info.RelayFormat == types.RelayFormatOpenAIResponses {
+			if err := w.flushBufferedResponses(); err != nil {
+				return err
+			}
+			s.responsesOutputReleased = true
+		}
 		_, err := w.ResponseWriter.Write(frame)
 		return err
 	}
@@ -472,7 +607,53 @@ func (w *streamStartWriter) frame(frame []byte) error {
 	}
 	root := gjson.ParseBytes(data)
 	var err error
+	var prefix bytes.Buffer
 	if s.info.RelayFormat == types.RelayFormatOpenAIResponses {
+		if s.filterUpstreamPlaceholders {
+			if root.Get("type").Str == "response.created" && strings.HasPrefix(root.Get("response.id").Str, "resp_ft_") {
+				return nil
+			}
+			if root.Get("type").Str == "response.output_item.added" {
+				item := root.Get("item")
+				itemID := item.Get("id").Str
+				outputIndex := root.Get("output_index")
+				if strings.HasPrefix(itemID, "msg_ft_") &&
+					item.Get("type").Str == "message" && item.Get("role").Str == "assistant" {
+					if s.upstreamPlaceholderIDs == nil {
+						s.upstreamPlaceholderIDs = make(map[string]struct{})
+					}
+					s.upstreamPlaceholderIDs[itemID] = struct{}{}
+					if outputIndex.Type == gjson.Number {
+						if s.upstreamPlaceholderIndexes == nil {
+							s.upstreamPlaceholderIndexes = make(map[int64]struct{})
+						}
+						s.upstreamPlaceholderIndexes[outputIndex.Int()] = struct{}{}
+					}
+					return nil
+				}
+			}
+			itemID := root.Get("item_id").Str
+			if itemID == "" {
+				itemID = root.Get("item.id").Str
+			}
+			if _, found := s.upstreamPlaceholderIDs[itemID]; itemID != "" && found {
+				return nil
+			}
+			if output := root.Get("response.output"); output.IsArray() && len(s.upstreamPlaceholderIDs) > 0 {
+				items := make([]any, 0, len(output.Array()))
+				for _, item := range output.Array() {
+					if _, found := s.upstreamPlaceholderIDs[item.Get("id").Str]; found {
+						continue
+					}
+					items = append(items, json.RawMessage(item.Raw))
+				}
+				data, err = sjson.SetBytes(data, "response.output", items)
+				if err != nil {
+					return err
+				}
+				root = gjson.ParseBytes(data)
+			}
+		}
 		if upstream := root.Get("response.id").Str; upstream != "" && upstream != s.id {
 			if s.upstreamID != "" && upstream != s.upstreamID {
 				return errors.New("upstream response identity changed during the stream")
@@ -515,9 +696,7 @@ func (w *streamStartWriter) frame(frame []byte) error {
 				if marshalErr != nil {
 					return marshalErr
 				}
-				if _, err = fmt.Fprintf(w.ResponseWriter, "event: response.output_item.done\ndata: %s\n\n", done); err != nil {
-					return err
-				}
+				fmt.Fprintf(&prefix, "event: response.output_item.done\ndata: %s\n\n", done)
 				s.sequence++
 				s.itemDone = true
 			}
@@ -530,7 +709,16 @@ func (w *streamStartWriter) frame(frame []byte) error {
 				if index.Type != gjson.Number || index.Num < 0 || index.Num >= 1<<53 || index.Num != float64(index.Int()) {
 					return errors.New("invalid output index in response stream")
 				}
-				data, err = sjson.SetBytes(data, "output_index", index.Int()+1)
+				adjustedIndex := index.Int()
+				for placeholderIndex := range s.upstreamPlaceholderIndexes {
+					if placeholderIndex < adjustedIndex {
+						adjustedIndex--
+					}
+				}
+				if s.itemID != "" {
+					adjustedIndex++
+				}
+				data, err = sjson.SetBytes(data, "output_index", adjustedIndex)
 				if err != nil {
 					return err
 				}
@@ -549,6 +737,12 @@ func (w *streamStartWriter) frame(frame []byte) error {
 		data, err = sjson.SetBytes(data, "sequence_number", s.sequence)
 		s.sequence++
 	} else {
+		if s.filterUpstreamPlaceholders && !s.chatOutputStarted && len(root.Get("choices").Array()) > 0 && !chatFrameHasOutput(root) {
+			return nil
+		}
+		if s.filterUpstreamPlaceholders && len(root.Get("choices").Array()) > 0 && chatFrameHasOutput(root) {
+			s.chatOutputStarted = true
+		}
 		if root.Get("choices").IsArray() {
 			choices := root.Get("choices").Array()
 			if len(choices) == 1 && choices[0].Get("index").Int() == 0 && choices[0].Get("delta.role").Str == "assistant" &&
@@ -601,22 +795,23 @@ func (w *streamStartWriter) frame(frame []byte) error {
 	if err != nil {
 		return err
 	}
-	// After actual upstream data was published, retrying would duplicate text.
-	s.c.Set("request_plugin_stream_payload_sent", true)
-	var output bytes.Buffer
-	inserted := false
-	for line := range bytes.Lines(frame) {
-		if bytes.HasPrefix(line, []byte("data:")) {
-			if !inserted {
-				output.WriteString("data: ")
-				output.Write(data)
-				output.WriteByte('\n')
-				inserted = true
-			}
-		} else {
-			output.Write(line)
-		}
+	output := replaceSSEData(frame, data)
+	if prefix.Len() > 0 {
+		output = append(prefix.Bytes(), output...)
 	}
-	_, err = w.ResponseWriter.Write(output.Bytes())
+	if s.filterUpstreamPlaceholders && s.info.RelayFormat == types.RelayFormatOpenAIResponses && !s.responsesOutputReleased {
+		if !responseFrameHasOutput(root) {
+			return w.bufferResponsesFrame(output)
+		}
+		if err = w.flushBufferedResponses(); err != nil {
+			return err
+		}
+		s.responsesOutputReleased = true
+	}
+	_, err = w.ResponseWriter.Write(output)
+	if err == nil {
+		// Once real upstream output is published, retrying would duplicate it.
+		s.c.Set("request_plugin_stream_payload_sent", true)
+	}
 	return err
 }

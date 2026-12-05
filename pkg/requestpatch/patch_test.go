@@ -191,16 +191,19 @@ func TestDecodeTransformEffects(t *testing.T) {
 }
 
 func TestDecodeStreamStartSpaceToken(t *testing.T) {
-	effects, err := DecodeTransformEffects([]byte(`[{"type":"stream.start","timing":"after_connect","outputItem":true,"spaceToken":true}]`), EffectStreamStart)
+	effects, err := DecodeTransformEffects([]byte(`[{"type":"stream.start","timing":"after_connect","outputItem":true,"spaceToken":true,"filterUpstreamPlaceholders":true}]`), EffectStreamStart)
 	require.NoError(t, err)
 	require.Len(t, effects, 1)
 	assert.True(t, effects[0].OutputItem)
 	assert.True(t, effects[0].SpaceToken)
+	assert.True(t, effects[0].FilterUpstreamPlaceholders)
 
 	_, err = DecodeTransformEffects([]byte(`[{"type":"stream.start","timing":"after_connect","spaceToken":true}]`), EffectStreamStart)
 	require.ErrorContains(t, err, "spaceToken requires outputItem")
 	_, err = DecodeTransformEffects([]byte(`[{"type":"stream.start","timing":"after_connect","outputItem":true,"spaceToken":"true"}]`), EffectStreamStart)
 	require.ErrorContains(t, err, "spaceToken must be a boolean")
+	_, err = DecodeTransformEffects([]byte(`[{"type":"stream.start","timing":"after_connect","filterUpstreamPlaceholders":"true"}]`), EffectStreamStart)
+	require.ErrorContains(t, err, "filterUpstreamPlaceholders must be a boolean")
 }
 
 func TestEffectLimits(t *testing.T) {
