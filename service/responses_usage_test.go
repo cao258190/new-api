@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -122,6 +123,7 @@ func TestObserveResponsesOutcomeRecordsProtocolFacts(t *testing.T) {
 	}{
 		{"flat sse error", `{"type":"error","code":"context_length_exceeded","message":"too long"}`, relaycommon.ResponseOutcomeFailed, "context_length_exceeded", "", ""},
 		{"done with failed status", `{"type":"response.done","response":{"status":"failed","error":{"code":"invalid_api_key","type":"invalid_request_error","message":"bad key"}}}`, relaycommon.ResponseOutcomeFailed, "invalid_api_key", "invalid_request_error", ""},
+		{"failed response keeps upstream code", `{"type":"response.failed","response":{"status":"failed","error":{"code":"basispoints_upstream_error","type":"invalid_request_error","message":"payment required"}}}`, relaycommon.ResponseOutcomeFailed, "basispoints_upstream_error", "invalid_request_error", ""},
 		{"incomplete keeps reason", `{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`, relaycommon.ResponseOutcomeIncomplete, "", "", "max_output_tokens"},
 		{"in progress is not terminal", `{"type":"response.created","response":{"status":"in_progress"}}`, relaycommon.ResponseOutcomeUnknown, "", "", ""},
 	} {
@@ -135,6 +137,24 @@ func TestObserveResponsesOutcomeRecordsProtocolFacts(t *testing.T) {
 			assert.Equal(t, tc.wantCode, outcome.ErrorCode)
 			assert.Equal(t, tc.wantType, outcome.ErrorType)
 			assert.Equal(t, tc.wantIncompl, outcome.IncompleteReason)
+
+			// The consume log keeps the code and type, never the upstream message.
+			info.IsStream = true
+			other := model.NewLogOther()
+			appendStreamStatus(info, other)
+			stream, ok := other.Snapshot()["stream_status"].(map[string]any)
+			require.True(t, ok)
+			if tc.wantCode == "" {
+				assert.NotContains(t, stream, "error_code")
+			} else {
+				assert.Equal(t, tc.wantCode, stream["error_code"])
+			}
+			if tc.wantType == "" {
+				assert.NotContains(t, stream, "error_type")
+			} else {
+				assert.Equal(t, tc.wantType, stream["error_type"])
+			}
+			assert.NotContains(t, stream, "errors")
 		})
 	}
 }

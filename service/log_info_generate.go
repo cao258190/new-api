@@ -195,8 +195,20 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		"status":     status,
 		"end_reason": string(ss.EndReason),
 	}
-	if outcome := ss.ResponseOutcome(); outcome != "" {
-		streamInfo["response_status"] = outcome
+	outcome := ss.OutcomeSnapshot()
+	if outcome.Response != relaycommon.ResponseOutcomeUnknown {
+		streamInfo["response_status"] = string(outcome.Response)
+	}
+	// Only the protocol code, type and status are logged; upstream messages
+	// never reach StreamStatus.
+	if outcome.ErrorCode != "" {
+		streamInfo["error_code"] = outcome.ErrorCode
+	}
+	if outcome.ErrorType != "" {
+		streamInfo["error_type"] = outcome.ErrorType
+	}
+	if outcome.ErrorStatus != 0 {
+		streamInfo["error_status"] = outcome.ErrorStatus
 	}
 	if ss.EndError != nil {
 		streamInfo["end_error"] = ss.EndError.Error()
