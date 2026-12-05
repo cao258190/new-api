@@ -32,7 +32,7 @@ const responseAliasContextKey = "response_start_continuation"
 // API token, and remain resolvable for 30 days after the last response event.
 const ResponseAliasPrefix = "resp_na_start_"
 
-// ResponseStartItemPrefix marks empty gateway messages. They are discarded
+// ResponseStartItemPrefix marks synthetic gateway messages. They are discarded
 // when replayed as input because no upstream account owns these item IDs.
 const ResponseStartItemPrefix = "msg_na_start_"
 
@@ -130,6 +130,10 @@ func ResolveResponseAlias(c *gin.Context, modelName string) (bool, *types.NewAPI
 			if item.Get("type").Str == "message" && item.Get("role").Str == "assistant" {
 				content := item.Get("content")
 				empty = content.IsArray() && len(content.Array()) == 0
+				if content.IsArray() && len(content.Array()) == 1 {
+					part := content.Array()[0]
+					empty = part.Get("type").Str == "output_text" && part.Get("text").Str == " "
+				}
 			}
 			if !empty {
 				continue
