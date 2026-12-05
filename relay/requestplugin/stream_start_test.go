@@ -262,6 +262,7 @@ func TestStreamStartDelayConfig(t *testing.T) {
 			require.Len(t, effects, 1)
 			assert.Equal(t, !gjson.Get(tc.config, "responsesOutputItem").Exists() || gjson.Get(tc.config, "responsesOutputItem").Bool(), effects[0].OutputItem)
 			assert.Equal(t, effects[0].OutputItem && (!gjson.Get(tc.config, "multiHopCompatibility").Exists() || gjson.Get(tc.config, "multiHopCompatibility").Bool()), effects[0].CompleteOutputItem)
+			assert.False(t, effects[0].SpaceToken, "the Chat Completions endpoint does not emit a Responses space token")
 			if tc.minMS < 0 {
 				assert.Equal(t, "after_connect", effects[0].Timing)
 				assert.False(t, gjson.GetBytes(result.Effects, "0.delayMs").Exists())
@@ -272,6 +273,38 @@ func TestStreamStartDelayConfig(t *testing.T) {
 			assert.LessOrEqual(t, effects[0].DelayMS, tc.maxMS)
 		})
 	}
+	chatConfig, err := plugin.ValidateConfig([]byte(`{"firstTokenMode":"space_token"}`))
+	require.NoError(t, err)
+	result, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{
+		Stage: "egress", Format: "openai", Path: "/v1/chat/completions", Config: chatConfig,
+	}, jsplugin.TransformRequest{Body: []byte(`{"stream":true}`)})
+	require.NoError(t, err)
+	effects, err := requestpatch.DecodeTransformEffects(result.Effects, requestpatch.EffectStreamStart)
+	require.NoError(t, err)
+	require.Len(t, effects, 1)
+	assert.True(t, effects[0].SpaceToken)
+	assert.True(t, effects[0].OutputItem, "the space mode must enable the Responses item when one is needed")
+	responsesConfig, err := plugin.ValidateConfig([]byte(`{"firstTokenMode":"space_token"}`))
+	require.NoError(t, err)
+	result, err = plugin.CallTransform(t.Context(), jsplugin.TransformContext{
+		Stage: "egress", Format: "openai_responses", Path: "/v1/responses", Config: responsesConfig,
+	}, jsplugin.TransformRequest{Body: []byte(`{"stream":true}`)})
+	require.NoError(t, err)
+	effects, err = requestpatch.DecodeTransformEffects(result.Effects, requestpatch.EffectStreamStart)
+	require.NoError(t, err)
+	require.Len(t, effects, 1)
+	assert.True(t, effects[0].SpaceToken)
+	responsesConfig, err = plugin.ValidateConfig([]byte(`{"responsesOutputItem":false,"firstTokenMode":"space_token"}`))
+	require.NoError(t, err)
+	result, err = plugin.CallTransform(t.Context(), jsplugin.TransformContext{
+		Stage: "egress", Format: "openai_responses", Path: "/v1/responses", Config: responsesConfig,
+	}, jsplugin.TransformRequest{Body: []byte(`{"stream":true}`)})
+	require.NoError(t, err)
+	effects, err = requestpatch.DecodeTransformEffects(result.Effects, requestpatch.EffectStreamStart)
+	require.NoError(t, err)
+	require.Len(t, effects, 1)
+	assert.True(t, effects[0].SpaceToken)
+	assert.True(t, effects[0].OutputItem)
 	for _, raw := range []string{
 		`{"delayMinSeconds":-1}`, `{"delayMaxSeconds":61}`, `{"delayMinSeconds":"1"}`,
 		`{"delayMaxSeconds":null}`, `{"delayMinSeconds":3,"delayMaxSeconds":2}`,
@@ -664,6 +697,77 @@ func TestStreamStartResponsesOutputItem(t *testing.T) {
 	}
 }
 
+func TestStreamStartResponsesSpaceTokenAndPlaceholderFiltering(t *testing.T) {
+	c, info, rec, finish := startFixture(t, `{"timing":"after_connect","responsesOutputItem":true,"firstTokenMode":"space_token"}`, true)
+	defer finish()
+
+	const upstreamPlaceholder = `{"id":"msg_ft_upstream","type":"message","role":"assistant","status":"completed","content":[]}`
+	const realItem = `{"id":"msg_real","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hello","annotations":[]}]}`
+	upstream := strings.Join([]string{
+		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_ft_upstream","status":"in_progress"}}`,
+		`data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_ft_upstream","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"item_id":"msg_ft_upstream","delta":" "}`,
+		`data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":` + upstreamPlaceholder + `}`,
+		`data: {"type":"response.output_item.added","sequence_number":4,"output_index":1,"item":{"id":"msg_real","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`data: {"type":"response.output_text.delta","sequence_number":5,"output_index":1,"item_id":"msg_real","delta":"Hello"}`,
+		`data: {"type":"response.output_item.done","sequence_number":6,"output_index":1,"item":` + realItem + `}`,
+		`data: {"type":"response.completed","sequence_number":7,"response":{"id":"resp_ft_upstream","status":"completed","output":[` + upstreamPlaceholder + `,` + realItem + `],"usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12}}}`,
+		`data: [DONE]`,
+	}, "\n\n") + "\n\n"
+	service.GetHttpClient().Transport = startTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Request: req, Body: io.NopCloser(strings.NewReader(upstream))}, nil
+	})
+	resp, err := startRequest(t, c, info)
+	require.NoError(t, err)
+	prefix := startEvents(rec.snapshot())
+	require.Len(t, prefix, 3)
+	assert.Equal(t, "response.created", prefix[0].Get("type").Str)
+	assert.Equal(t, "response.output_item.added", prefix[1].Get("type").Str)
+	assert.Equal(t, "response.output_text.delta", prefix[2].Get("type").Str)
+	assert.Equal(t, " ", prefix[2].Get("delta").Str)
+	assert.Equal(t, prefix[1].Get("item.id").Str, prefix[2].Get("item_id").Str)
+
+	usage, apiErr := openai.OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.Nil(t, requestplugin.FinishStreamStart(c))
+	assert.Equal(t, 7, usage.PromptTokens)
+	assert.Equal(t, 5, usage.CompletionTokens)
+	assert.Equal(t, 12, usage.TotalTokens)
+
+	events := startEvents(rec.snapshot())
+	require.Len(t, events, 8)
+	for index, event := range events {
+		assert.Equal(t, int64(index), event.Get("sequence_number").Int())
+	}
+	placeholder := events[3].Get("item")
+	assert.Equal(t, "response.output_item.done", events[3].Get("type").Str)
+	assert.Equal(t, prefix[1].Get("item.id").Str, placeholder.Get("id").Str)
+	assert.Equal(t, " ", placeholder.Get("content.0.text").Str)
+	assert.Equal(t, int64(1), events[4].Get("output_index").Int())
+	assert.Equal(t, "Hello", events[5].Get("delta").Str)
+	completed := events[7].Get("response")
+	require.Len(t, completed.Get("output").Array(), 2)
+	assert.Equal(t, " ", completed.Get("output.0.content.0.text").Str)
+	assert.Equal(t, "msg_real", completed.Get("output.1.id").Str)
+	assert.NotContains(t, rec.snapshot(), "msg_ft_upstream")
+
+	continuation, _ := gin.CreateTestContext(httptest.NewRecorder())
+	body := fmt.Sprintf(`{"model":"gpt-test","input":[%s,{"type":"item_reference","id":%q},{"role":"user","content":"continue"}]}`,
+		completed.Get("output.0").Raw, completed.Get("output.0.id").Str)
+	continuation.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	t.Cleanup(func() { common.CleanupBodyStorage(continuation) })
+	changed, apiErr := service.ResolveResponseAlias(continuation, "gpt-test")
+	require.Nil(t, apiErr)
+	assert.True(t, changed)
+	storage, err := common.GetBodyStorage(continuation)
+	require.NoError(t, err)
+	updatedBody, err := storage.Bytes()
+	require.NoError(t, err)
+	input := gjson.GetBytes(updatedBody, "input").Array()
+	require.Len(t, input, 1)
+	assert.Equal(t, "continue", input[0].Get("content").Str)
+}
+
 func TestStreamStartUsesClientProtocolAfterConversion(t *testing.T) {
 	for _, responses := range []bool{false, true} {
 		for _, upstream := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatGemini} {
@@ -801,7 +905,7 @@ func TestStreamStartExclusionsAndEffectValidation(t *testing.T) {
 }
 
 func TestStreamStartChatKeepsContentToolsAndUsage(t *testing.T) {
-	c, info, rec, finish := startFixture(t, "before_upstream", false)
+	c, info, rec, finish := startFixture(t, `{"timing":"before_upstream","delayMinSeconds":0,"delayMaxSeconds":0,"firstTokenMode":"space_token"}`, false)
 	defer finish()
 	helper.SetEventStreamHeaders(c)
 	startEmptyRequest(t, c, info)
@@ -817,6 +921,8 @@ func TestStreamStartChatKeepsContentToolsAndUsage(t *testing.T) {
 	require.Nil(t, requestplugin.FinishStreamStart(c))
 	events := startEvents(rec.Body.String())
 	require.Len(t, events, 3)
+	assert.Equal(t, " ", events[0].Get("choices.0.delta.content").Str)
+	assert.Equal(t, "assistant", events[0].Get("choices.0.delta.role").Str)
 	assert.Equal(t, "hello", events[1].Get("choices.0.delta.content").Str)
 	assert.False(t, events[1].Get("choices.0.delta.role").Exists())
 	assert.Equal(t, "call_1", events[1].Get("choices.0.delta.tool_calls.0.id").Str)

@@ -41,6 +41,7 @@ type streamStart struct {
 	upstreamID         string
 	outputItem         bool
 	completeOutputItem bool
+	spaceToken         bool
 	itemID             string
 	itemDone           bool
 }
@@ -115,6 +116,11 @@ func (p *Plan) attachStreamStart(c *gin.Context, info *relaycommon.RelayInfo, ef
 		s.timing, s.delay = effect.Timing, time.Duration(effect.DelayMS)*time.Millisecond
 		s.outputItem = effect.OutputItem
 		s.completeOutputItem = effect.CompleteOutputItem
+		if !s.sent {
+			s.spaceToken = effect.SpaceToken
+		}
+	} else if !s.sent {
+		s.spaceToken = false
 	}
 	if !c.GetBool("request_plugin_stream_payload_sent") {
 		s.upstreamID = ""
@@ -279,8 +285,12 @@ func (s *streamStart) start(resp *http.Response) error {
 				"error": nil, "incomplete_details": nil, "model": s.info.OriginModelName,
 				"output": []any{}, "usage": nil, "metadata": gin.H{}}}
 	} else {
+		content := ""
+		if s.spaceToken {
+			content = " "
+		}
 		event = gin.H{"id": s.id, "object": "chat.completion.chunk", "created": s.created, "model": s.info.OriginModelName,
-			"choices": []any{gin.H{"index": 0, "delta": gin.H{"role": "assistant", "content": ""}, "finish_reason": nil}}}
+			"choices": []any{gin.H{"index": 0, "delta": gin.H{"role": "assistant", "content": content}, "finish_reason": nil}}}
 	}
 	raw, err := common.Marshal(event)
 	if err != nil {
@@ -300,9 +310,18 @@ func (s *streamStart) start(resp *http.Response) error {
 			}
 			frame += "event: response.output_item.added\ndata: " + string(raw) + "\n\n"
 			sequence++
+			if s.spaceToken {
+				raw, err = common.Marshal(gin.H{"type": "response.output_text.delta", "sequence_number": sequence,
+					"output_index": 0, "content_index": 0, "item_id": s.itemID, "delta": " "})
+				if err != nil {
+					return err
+				}
+				frame += "event: response.output_text.delta\ndata: " + string(raw) + "\n\n"
+				sequence++
+			}
 			if s.completeOutputItem {
 				raw, err = common.Marshal(gin.H{"type": "response.output_item.done", "sequence_number": sequence,
-					"output_index": 0, "item": gin.H{"id": s.itemID, "type": "message", "role": "assistant", "status": "completed", "content": []any{}}})
+					"output_index": 0, "item": gin.H{"id": s.itemID, "type": "message", "role": "assistant", "status": "completed", "content": s.responseOutputItemContent()}})
 				if err != nil {
 					return err
 				}
@@ -326,6 +345,13 @@ func (s *streamStart) start(resp *http.Response) error {
 	s.writer.mu.Unlock()
 	s.info.ClientFirstResponseTime, s.info.StreamStartTiming = time.Now(), s.timing
 	return nil
+}
+
+func (s *streamStart) responseOutputItemContent() []any {
+	if !s.spaceToken {
+		return []any{}
+	}
+	return []any{gin.H{"type": "output_text", "text": " ", "annotations": []any{}}}
 }
 
 func (w *streamStartWriter) Unwrap() http.ResponseWriter          { return w.ResponseWriter }
@@ -480,8 +506,8 @@ func (w *streamStartWriter) frame(frame []byte) error {
 			kind := root.Get("type").Str
 			failed := kind == "response.failed" || kind == "response.cancelled" || kind == "response.canceled"
 			terminal := failed || kind == "response.completed" || kind == "response.done" || kind == "response.incomplete"
-			item := gin.H{"id": s.itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}
-			// Keep pre-output failures retryable downstream. The empty added item
+			item := gin.H{"id": s.itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": s.responseOutputItemContent()}
+			// Keep pre-output failures retryable downstream. The synthetic added item
 			// alone is semantic TTFT, but its done event can commit an attempt.
 			if !s.itemDone && !failed && (root.Get("output_index").Exists() || terminal) {
 				item["status"] = "completed"

@@ -1,9 +1,11 @@
 package openai
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -80,6 +82,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	firstTokenFilter := &responsesFirstTokenFilter{}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -94,6 +97,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
+		filteredData, filtered, err := firstTokenFilter.Filter(common.StringToByteSlice(data))
+		if err != nil {
+			sr.Stop(err)
+			return
+		}
+		if filtered {
+			return
+		}
+		data = string(filteredData)
 		if info.ResponseUsageRewrite != nil && streamResponse.Response != nil && (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done" ||
 			streamResponse.Type == "response.failed" || streamResponse.Type == "response.incomplete" ||
 			streamResponse.Type == "response.cancelled" || streamResponse.Type == "response.canceled") {
@@ -122,11 +134,116 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 			sr.Done()
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasResponsesStreamOutput))
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
 	return info.RewriteResponseUsage(accumulator.Finish()), nil
+}
+
+type responsesFirstTokenFilter struct {
+	enabled             bool
+	placeholderItemIDs  map[string]struct{}
+	placeholderIndex    int64
+	hasPlaceholderIndex bool
+	nextSequenceNumber  int
+}
+
+func (filter *responsesFirstTokenFilter) Filter(data []byte) ([]byte, bool, error) {
+	eventType := ojson.GetBytes(data, "type").String()
+	if eventType == "response.created" && strings.HasPrefix(ojson.GetBytes(data, "response.id").String(), "resp_ft_") {
+		filter.enabled = true
+	}
+	if !filter.enabled {
+		return data, false, nil
+	}
+
+	if eventType == "response.output_item.added" {
+		itemID := ojson.GetBytes(data, "item.id").String()
+		outputIndex := ojson.GetBytes(data, "output_index")
+		content := ojson.GetBytes(data, "item.content").Array()
+		if strings.HasPrefix(itemID, "msg_ft_") && outputIndex.Exists() && outputIndex.Int() == 0 &&
+			ojson.GetBytes(data, "item.type").String() == "message" &&
+			ojson.GetBytes(data, "item.role").String() == "assistant" && len(content) == 0 {
+			if filter.placeholderItemIDs == nil {
+				filter.placeholderItemIDs = make(map[string]struct{})
+			}
+			filter.placeholderItemIDs[itemID] = struct{}{}
+			filter.placeholderIndex = outputIndex.Int()
+			filter.hasPlaceholderIndex = true
+			return nil, true, nil
+		}
+	}
+
+	if _, found := filter.placeholderItemIDs[ojson.GetBytes(data, "item_id").String()]; found {
+		return nil, true, nil
+	}
+	if _, found := filter.placeholderItemIDs[ojson.GetBytes(data, "item.id").String()]; found {
+		return nil, true, nil
+	}
+
+	if eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" {
+		output := ojson.GetBytes(data, "response.output")
+		if output.IsArray() && len(filter.placeholderItemIDs) > 0 {
+			items := make([]any, 0, len(output.Array()))
+			for _, item := range output.Array() {
+				if _, found := filter.placeholderItemIDs[ojson.GetBytes(common.StringToByteSlice(item.Raw), "id").String()]; found {
+					continue
+				}
+				items = append(items, json.RawMessage(item.Raw))
+			}
+			var err error
+			data, err = ojson.SetBytes(data, "response.output", items)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+	}
+
+	if outputIndex := ojson.GetBytes(data, "output_index"); filter.hasPlaceholderIndex && outputIndex.Exists() && outputIndex.Int() > filter.placeholderIndex {
+		var err error
+		data, err = ojson.SetBytes(data, "output_index", outputIndex.Int()-1)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if sequenceNumber := ojson.GetBytes(data, "sequence_number"); sequenceNumber.Exists() {
+		var err error
+		data, err = ojson.SetBytes(data, "sequence_number", filter.nextSequenceNumber)
+		if err != nil {
+			return nil, false, err
+		}
+		filter.nextSequenceNumber++
+	}
+
+	return data, false, nil
+}
+
+func hasResponsesStreamOutput(data string) bool {
+	eventType := ojson.GetBytes(common.StringToByteSlice(data), "type").String()
+	itemID := ojson.GetBytes(common.StringToByteSlice(data), "item_id").String()
+	if itemID == "" {
+		itemID = ojson.GetBytes(common.StringToByteSlice(data), "item.id").String()
+	}
+	if strings.HasPrefix(itemID, "msg_ft_") {
+		return false
+	}
+
+	switch eventType {
+	case "response.output_text.delta", "response.output_text.done", "response.refusal.delta",
+		"response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+		"response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
+		"response.audio.delta", "response.audio_transcript.delta":
+		text := ojson.GetBytes(common.StringToByteSlice(data), "delta").String()
+		if eventType == "response.output_text.done" {
+			text = ojson.GetBytes(common.StringToByteSlice(data), "text").String()
+		}
+		return text != ""
+	case "response.image_generation_call.partial_image":
+		return true
+	default:
+		return false
+	}
 }
 
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {
