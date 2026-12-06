@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 
 directory = Path(__file__).resolve().parent
-version = 'custom-v2026.12.04.1'
+version = 'custom-v2026.12.06.1'
 repo = 'caozhihong123/new-api'
 workflow = 'cao258190/new-api/.github/workflows/docker-build.yml@refs/tags/' + version
 source = sys.argv[1]

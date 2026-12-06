@@ -2,7 +2,7 @@ name: Verify released image
 
 on:
   push:
-    branches: [codex/verify-release-20261204]
+    branches: [codex/verify-release-20261206]
     paths: [.github/workflows/release-image-verification.yml, .github/scripts/release-verification/**]
 
 permissions:
@@ -10,13 +10,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: verify-release-20261204
+  group: verify-release-20261206
   cancel-in-progress: false
 
 env:
-  RELEASE_RUN: '47297612513'
-  RELEASE_VERSION: custom-v2026.12.04.1
-  RELEASE_SHA: 34a91ff64480cce59f83bf93db66dc68a23bc9c4
+  RELEASE_RUN: '47605694999'
+  RELEASE_VERSION: custom-v2026.12.06.1
+  RELEASE_SHA: b38b65146a9298afb1a8ad2c0118a07f174d1b7f
 
 jobs:
   smoke:

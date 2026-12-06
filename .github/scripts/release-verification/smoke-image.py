@@ -33,7 +33,7 @@ image = release['image']
 version = release['version']
 assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
 assert os.environ.get('GITHUB_REPOSITORY') == 'cao258190/new-api'
-assert os.environ.get('GITHUB_REF') == 'refs/heads/codex/verify-release-20261204'
+assert os.environ.get('GITHUB_REF') == 'refs/heads/codex/verify-release-20261206'
 assert 'DOCKER_HOST' not in os.environ
 architecture = {'x86_64': 'amd64', 'aarch64': 'arm64'}[subprocess.check_output(
     ['docker', 'info', '--format', '{{.Architecture}}'], text=True, encoding='utf-8',
