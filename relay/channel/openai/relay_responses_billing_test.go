@@ -102,6 +102,82 @@ func (w *responsesLifecycleWriter) FlushError() error {
 	return w.flushErr
 }
 
+func TestOaiResponsesStreamHandlerPreservesPlaceholderFramesWithoutPlugin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const placeholder = `{"id":"msg_ft_fake","type":"message","role":"assistant","status":"completed","content":[]}`
+	const realItem = `{"id":"msg_real","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hello","annotations":[]}]}`
+	sse := strings.Join([]string{
+		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_ft_fake","status":"in_progress"}}`,
+		`data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_ft_fake","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"item_id":"msg_ft_fake","delta":" "}`,
+		`data: {"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"id":"msg_real","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`data: {"type":"response.output_text.delta","sequence_number":4,"output_index":1,"item_id":"msg_real","delta":"Hello"}`,
+		`data: {"type":"response.output_item.done","sequence_number":5,"output_index":1,"item":` + realItem + `}`,
+		`data: {"type":"response.completed","sequence_number":6,"response":{"id":"resp_ft_fake","status":"completed","output":[` + placeholder + `,` + realItem + `],"usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12}}}`,
+		`data: [DONE]`,
+	}, "\n\n") + "\n\n"
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(string(constant.ContextKeyRequestStartTime), time.Now().Add(-time.Second))
+	stream := true
+	info := relaycommon.GenRelayInfoResponses(c, &dto.OpenAIResponsesRequest{Model: "gpt-6.1-sol", Stream: &stream})
+	info.DisablePing = true
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(sse)),
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+	}
+
+	usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 7, usage.PromptTokens)
+	assert.Equal(t, 5, usage.CompletionTokens)
+	assert.Equal(t, 12, usage.TotalTokens)
+	assert.True(t, info.HasSendResponse(), "unmanaged streams keep the upstream start frame unchanged")
+
+	body := w.Body.String()
+	assert.Contains(t, body, "msg_ft_fake")
+	assert.Contains(t, body, `"delta":" "`)
+	assert.Contains(t, body, `"delta":"Hello"`)
+
+	var sequenceNumbers []float64
+	for _, frame := range strings.Split(body, "\n\n") {
+		for _, line := range strings.Split(frame, "\n") {
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok || data == "" {
+				continue
+			}
+			var event map[string]any
+			if err := common.UnmarshalJsonStr(data, &event); err != nil {
+				continue
+			}
+			if seq, ok := event["sequence_number"].(float64); ok {
+				sequenceNumbers = append(sequenceNumbers, seq)
+			}
+			if event["type"] == "response.completed" {
+				response := event["response"].(map[string]any)
+				output := response["output"].([]any)
+				require.Len(t, output, 2)
+				assert.Equal(t, "msg_ft_fake", output[0].(map[string]any)["id"])
+				assert.Equal(t, "msg_real", output[1].(map[string]any)["id"])
+			}
+		}
+	}
+	assert.Equal(t, []float64{0, 1, 2, 3, 4, 5, 6}, sequenceNumbers)
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.output_text.delta","item_id":"msg_ft_fake","delta":" "}`))
+	assert.True(t, hasResponsesStreamOutput(`{"type":"response.output_text.delta","item_id":"msg_real","delta":" "}`))
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.output_item.added","item":{"id":"msg_ft_fake","type":"message","role":"assistant","content":[]}}`))
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.output_item.added","item":{"id":"msg_real","type":"message","role":"assistant","content":[]}}`))
+	assert.True(t, hasResponsesStreamOutput(`{"type":"response.output_item.added","item":{"id":"fc_real","type":"function_call","name":"weather"}}`))
+}
+
 func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 	oldMode, oldTimeout := gin.Mode(), constant.StreamingTimeout
 	gin.SetMode(gin.TestMode)

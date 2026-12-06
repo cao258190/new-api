@@ -91,26 +91,40 @@ func startFixture(t *testing.T, timing string, responses bool, extra ...string) 
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 	pluginConfig := `{}`
-	if timing != "" {
-		pluginConfig = fmt.Sprintf(`{"timing":%q,"delayMinSeconds":0,"delayMaxSeconds":0}`, timing)
-		if strings.HasPrefix(timing, "{") {
-			pluginConfig = timing
-		}
+	if strings.HasPrefix(timing, "{") {
+		pluginConfig = timing
 	}
-	// Existing start-event regressions exercise the original wire format;
-	// output-item compatibility cases opt in explicitly below.
 	var savedConfig map[string]any
 	require.NoError(t, common.UnmarshalJsonStr(pluginConfig, &savedConfig))
+	pluginKey := "first-token-optimization"
+	if savedConfig["testGenericEffect"] == true {
+		pluginKey = "test-stream-start-effect"
+		plugin, err := jsplugin.DefaultRegistry.Register(`export const meta={apiVersion:1,key:"test-stream-start-effect",name:"Test stream start",version:"1.0.0",author:{name:"Test"},configSchema:{type:"object",properties:{testGenericEffect:{type:"boolean",title:{en:"Test generic effect"}},timing:{type:"string",title:{en:"Timing"},enum:["before_upstream","after_connect"]},delayMs:{type:"number",title:{en:"Delay"}},responsesOutputItem:{type:"boolean",title:{en:"Output item"}},multiHopCompatibility:{type:"boolean",title:{en:"Multi-hop"}},spaceToken:{type:"boolean",title:{en:"Space token"}},filterUpstreamPlaceholders:{type:"boolean",title:{en:"Filter upstream placeholders"}}}}}; export function egress(ctx,req){if(ctx.format==="task"||!req.body||req.body.stream===false)return {action:"continue"}; const c=ctx.config||{}; const effect={type:"stream.start",timing:c.timing||"after_connect",outputItem:c.responsesOutputItem===true,completeOutputItem:c.responsesOutputItem===true&&c.multiHopCompatibility===true,spaceToken:c.spaceToken===true,filterUpstreamPlaceholders:c.filterUpstreamPlaceholders===true}; if(effect.timing==="before_upstream"&&c.delayMs!==undefined) effect.delayMs=c.delayMs; return {action:"continue",effects:[effect]};}`, jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	}
 	if _, configured := savedConfig["responsesOutputItem"]; !configured {
 		savedConfig["responsesOutputItem"] = false
 	}
 	if _, configured := savedConfig["multiHopCompatibility"]; !configured {
 		savedConfig["multiHopCompatibility"] = false
 	}
+	if pluginKey == "first-token-optimization" {
+		// Keep stream-frame fixtures immediate unless a test exercises the delay.
+		if _, configured := savedConfig["delayMinSeconds"]; !configured {
+			savedConfig["delayMinSeconds"] = 0
+		}
+		if _, configured := savedConfig["delayMaxSeconds"]; !configured {
+			savedConfig["delayMaxSeconds"] = 0
+		}
+	}
 	encodedConfig, err := common.Marshal(savedConfig)
 	require.NoError(t, err)
 	pluginConfig = string(encodedConfig)
-	instances := fmt.Sprintf(`[{"id":"early","name":"首字优化","plugin":"first-token-optimization","enabled":true,"global":true,"config":%s}]`, pluginConfig)
+	instances := fmt.Sprintf(`[{"id":"early","name":"首字优化","plugin":%q,"enabled":true,"global":true,"config":%s}]`, pluginKey, pluginConfig)
+	if timing == "disabled" {
+		instances = "[]"
+	}
 	if len(extra) > 0 {
 		instances = strings.TrimSuffix(instances, "]") + "," + strings.Join(extra, ",") + "]"
 	}
@@ -151,7 +165,12 @@ func startFixture(t *testing.T, timing string, responses bool, extra ...string) 
 	}
 	finish := requestplugin.Reply(c, info.RelayFormat, info)
 	info.InitChannelMeta(c)
-	require.Nil(t, requestplugin.Egress(c, info, []byte(body)))
+	egressErr := requestplugin.Egress(c, info, []byte(body))
+	if savedConfig["filterUpstreamPlaceholders"] == true {
+		c.Set("fixture_egress_error", egressErr)
+	} else {
+		require.Nil(t, egressErr)
+	}
 	t.Cleanup(func() {
 		if stored, exists := c.Get(common.KeyBodyStorage); exists {
 			_ = stored.(common.BodyStorage).Close()
@@ -194,7 +213,7 @@ func TestStreamStartTimingAndUpstreamMeasurement(t *testing.T) {
 	for _, timing := range []string{"", "before_upstream", "after_connect"} {
 		for _, responses := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/responses=%t", timing, responses), func(t *testing.T) {
-				c, info, rec, finish := startFixture(t, timing, responses)
+				c, info, rec, finish := startFixture(t, fmt.Sprintf(`{"timing":%q,"delayMs":0,"testGenericEffect":true}`, timing), responses)
 				defer finish()
 				expectedTiming := timing
 				if expectedTiming == "" {
@@ -237,56 +256,99 @@ func TestStreamStartDelayConfig(t *testing.T) {
 	plugin, found := jsplugin.DefaultRegistry.GetIgnoringMasterSwitch("first-token-optimization")
 	require.True(t, found)
 	for _, tc := range []struct {
-		name, config string
-		minMS, maxMS int
+		name, path, config string
+		wantOutputItem     bool
+		wantSpace          bool
 	}{
-		{"default timing stays after connection", `{}`, -1, -1},
-		{"old before-upstream config gets default jitter", `{"timing":"before_upstream"}`, 1000, 2000},
-		{"custom interval", `{"timing":"before_upstream","delayMinSeconds":0.25,"delayMaxSeconds":0.75}`, 250, 750},
-		{"fixed fractional delay", `{"timing":"before_upstream","delayMinSeconds":1.25,"delayMaxSeconds":1.25}`, 1250, 1250},
-		{"zero restores immediate emission", `{"timing":"before_upstream","delayMinSeconds":0,"delayMaxSeconds":0}`, 0, 0},
-		{"after connection ignores hidden delay", `{"timing":"after_connect","delayMinSeconds":1,"delayMaxSeconds":2}`, -1, -1},
-		{"output item can be disabled", `{"timing":"after_connect","responsesOutputItem":false}`, -1, -1},
-		{"multi-hop can be disabled", `{"timing":"after_connect","multiHopCompatibility":false}`, -1, -1},
-		{"disabled output item ignores saved multi-hop mode", `{"timing":"after_connect","responsesOutputItem":false,"multiHopCompatibility":true}`, -1, -1},
+		{"default start-event mode", "/v1/chat/completions", `{}`, true, false},
+		{"Responses output item disabled", "/v1/responses", `{"responsesOutputItem":false}`, false, false},
+		{"independent Responses space item", "/v1/responses", `{"firstTokenMode":"space_token"}`, true, true},
+		{"chat space token", "/v1/chat/completions", `{"firstTokenMode":"space_token"}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			validated, err := plugin.ValidateConfig([]byte(tc.config))
 			require.NoError(t, err)
 			result, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{
-				Stage: "egress", Format: "openai", Path: "/v1/chat/completions", Config: validated,
+				Stage: "egress", Format: "openai", Path: tc.path, Config: validated,
 			}, jsplugin.TransformRequest{Body: []byte(`{"stream":true}`)})
 			require.NoError(t, err)
 			effects, err := requestpatch.DecodeTransformEffects(result.Effects, requestpatch.EffectStreamStart)
 			require.NoError(t, err)
 			require.Len(t, effects, 1)
-			assert.Equal(t, !gjson.Get(tc.config, "responsesOutputItem").Exists() || gjson.Get(tc.config, "responsesOutputItem").Bool(), effects[0].OutputItem)
-			assert.Equal(t, effects[0].OutputItem && (!gjson.Get(tc.config, "multiHopCompatibility").Exists() || gjson.Get(tc.config, "multiHopCompatibility").Bool()), effects[0].CompleteOutputItem)
-			if tc.minMS < 0 {
-				assert.Equal(t, "after_connect", effects[0].Timing)
-				assert.False(t, gjson.GetBytes(result.Effects, "0.delayMs").Exists())
-				return
-			}
 			assert.Equal(t, "before_upstream", effects[0].Timing)
-			assert.GreaterOrEqual(t, effects[0].DelayMS, tc.minMS)
-			assert.LessOrEqual(t, effects[0].DelayMS, tc.maxMS)
+			assert.Equal(t, tc.wantOutputItem, effects[0].OutputItem)
+			assert.Equal(t, tc.wantSpace, effects[0].SpaceToken)
+			assert.True(t, effects[0].FilterUpstreamPlaceholders)
+			assert.Equal(t, tc.wantOutputItem, effects[0].CompleteOutputItem)
+			assert.GreaterOrEqual(t, effects[0].DelayMS, 1000)
+			assert.LessOrEqual(t, effects[0].DelayMS, 2000)
 		})
 	}
-	for _, raw := range []string{
-		`{"delayMinSeconds":-1}`, `{"delayMaxSeconds":61}`, `{"delayMinSeconds":"1"}`,
-		`{"delayMaxSeconds":null}`, `{"delayMinSeconds":3,"delayMaxSeconds":2}`,
-		`{"multiHopCompatibility":"true"}`, `{"multiHopCompatibility":null}`,
-	} {
-		_, err := plugin.ValidateConfig([]byte(raw))
-		require.Error(t, err, raw)
+	_, err := plugin.ValidateConfig([]byte(`{"timing":"after_connect"}`))
+	require.Error(t, err, "timing is fixed instead of selectable")
+}
+
+func TestStreamStartDelayIgnoresFilteredUpstreamPlaceholders(t *testing.T) {
+	c, info, rec, finish := startFixture(t, `{"delayMinSeconds":0.05,"delayMaxSeconds":0.05}`, true)
+	defer finish()
+	reader, upstream := io.Pipe()
+	t.Cleanup(func() { _ = upstream.Close() })
+	started := make(chan struct{})
+	service.GetHttpClient().Transport = startTransport(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader, Request: req}, nil
+	})
+	type responseResult struct {
+		response *http.Response
+		err      error
 	}
+	responseDone := make(chan responseResult, 1)
+	go func() {
+		response, err := startRequest(t, c, info)
+		responseDone <- responseResult{response: response, err: err}
+	}()
+	<-started
+	startAt := time.Now()
+	fakeFrames := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_ft_fake"}}`,
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_ft_fake","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_ft_fake","delta":" "}`,
+	}, "\n\n") + "\n\n"
+	_, err := io.WriteString(upstream, fakeFrames)
+	require.NoError(t, err)
+	select {
+	case <-responseDone:
+		require.FailNow(t, "filtered placeholders must not cancel the configured start delay")
+	case <-time.After(20 * time.Millisecond):
+	}
+	result := <-responseDone
+	require.NoError(t, result.err)
+	require.NotNil(t, result.response)
+	assert.GreaterOrEqual(t, time.Since(startAt), 40*time.Millisecond, "the configured delay starts after upstream headers")
+	events := startEvents(rec.snapshot())
+	require.Len(t, events, 1)
+	assert.Equal(t, "response.created", events[0].Get("type").Str)
+
+	_, err = io.WriteString(upstream, "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_real\",\"delta\":\"real\"}\n\ndata: [DONE]\n\n")
+	require.NoError(t, err)
+	require.NoError(t, upstream.Close())
+	body, err := io.ReadAll(result.response.Body)
+	require.NoError(t, err)
+	require.NoError(t, result.response.Body.Close())
+	for _, event := range startEvents(string(body)) {
+		require.NoError(t, helper.StringData(c, event.Raw))
+	}
+	assert.NotContains(t, rec.snapshot(), "resp_ft_fake")
+	assert.NotContains(t, rec.snapshot(), "msg_ft_fake")
+	assert.Contains(t, rec.snapshot(), `"delta":"real"`)
+	assert.Len(t, startEvents(rec.snapshot()), 2)
 }
 
 func TestStreamStartDelayDoesNotDelayUpstreamOrPayload(t *testing.T) {
 	for _, responses := range []bool{false, true} {
 		for _, variant := range []string{"slow headers", "slow body", "fast body", "upstream rejection", "nonstream response", "connection failure", "canceled"} {
 			t.Run(fmt.Sprintf("%s/responses=%t", variant, responses), func(t *testing.T) {
-				c, info, rec, finish := startFixture(t, `{"timing":"before_upstream","delayMinSeconds":1.5,"delayMaxSeconds":1.5}`, responses)
+				c, info, rec, finish := startFixture(t, `{"timing":"before_upstream","delayMs":1500,"testGenericEffect":true}`, responses)
 				defer finish()
 				synctest.Test(t, func(t *testing.T) {
 					startedAt := time.Now()
@@ -388,7 +450,7 @@ func TestStreamStartDelayDoesNotDelayUpstreamOrPayload(t *testing.T) {
 func TestStreamStartDelayedBodyKeepsTimeoutAndCancellation(t *testing.T) {
 	for _, clientGone := range []bool{false, true} {
 		t.Run(fmt.Sprintf("clientGone=%t", clientGone), func(t *testing.T) {
-			c, info, rec, finish := startFixture(t, `{"timing":"before_upstream","delayMinSeconds":1.5,"delayMaxSeconds":1.5}`, false)
+			c, info, rec, finish := startFixture(t, `{"timing":"before_upstream","delayMs":1500,"testGenericEffect":true}`, false)
 			defer finish()
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(c.Request.Context())
@@ -555,7 +617,7 @@ func TestStreamStartResponsesOutputItem(t *testing.T) {
 		for _, multiHop := range []bool{false, true} {
 			for _, timing := range []string{"before_upstream", "after_connect"} {
 				t.Run(fmt.Sprintf("%s/%s/multiHop=%t", tc.name, timing, multiHop), func(t *testing.T) {
-					c, info, rec, finish := startFixture(t, fmt.Sprintf(`{"timing":%q,"delayMinSeconds":0,"delayMaxSeconds":0,"responsesOutputItem":true,"multiHopCompatibility":%t}`, timing, multiHop), true)
+					c, info, rec, finish := startFixture(t, fmt.Sprintf(`{"timing":%q,"delayMs":0,"responsesOutputItem":true,"multiHopCompatibility":%t,"testGenericEffect":true}`, timing, multiHop), true)
 					defer finish()
 					added, err := sjson.Set(tc.item, "status", "in_progress")
 					require.NoError(t, err)
@@ -642,7 +704,7 @@ func TestStreamStartResponsesOutputItem(t *testing.T) {
 	}
 	for _, multiHop := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failure/multiHop=%t", multiHop), func(t *testing.T) {
-			c, info, rec, finish := startFixture(t, fmt.Sprintf(`{"timing":"before_upstream","delayMinSeconds":0,"delayMaxSeconds":0,"responsesOutputItem":true,"multiHopCompatibility":%t}`, multiHop), true)
+			c, info, rec, finish := startFixture(t, fmt.Sprintf(`{"timing":"before_upstream","delayMs":0,"responsesOutputItem":true,"multiHopCompatibility":%t,"testGenericEffect":true}`, multiHop), true)
 			defer finish()
 			startEmptyRequest(t, c, info)
 			assert.False(t, c.GetBool("request_plugin_stream_payload_sent"), "empty early events leave host retries available")
@@ -662,6 +724,146 @@ func TestStreamStartResponsesOutputItem(t *testing.T) {
 			assert.Equal(t, wantStatus, events[failureIndex].Get("response.output.0.status").Str)
 		})
 	}
+}
+
+func TestStreamStartResponsesSpaceTokenAndPlaceholderFiltering(t *testing.T) {
+	c, info, rec, finish := startFixture(t, `{"responsesOutputItem":true,"firstTokenMode":"space_token"}`, true)
+	defer finish()
+
+	const upstreamPlaceholder = `{"id":"msg_ft_upstream","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":" ","annotations":[]}]}`
+	const realItem = `{"id":"msg_real","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hello","annotations":[]}]}`
+	upstream := strings.Join([]string{
+		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_ft_upstream","status":"in_progress"}}`,
+		`data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_ft_upstream","type":"message","role":"assistant","status":"in_progress","content":[{"type":"output_text","text":" ","annotations":[]}]}}`,
+		`data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"item_id":"msg_ft_upstream","delta":" "}`,
+		`data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":` + upstreamPlaceholder + `}`,
+		`data: {"type":"response.output_item.added","sequence_number":4,"output_index":1,"item":{"id":"msg_real","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`data: {"type":"response.output_text.delta","sequence_number":5,"output_index":1,"item_id":"msg_real","delta":"Hello"}`,
+		`data: {"type":"response.output_item.done","sequence_number":6,"output_index":1,"item":` + realItem + `}`,
+		`data: {"type":"response.completed","sequence_number":7,"response":{"id":"resp_ft_upstream","status":"completed","output":[` + upstreamPlaceholder + `,` + realItem + `],"usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12}}}`,
+		`data: [DONE]`,
+	}, "\n\n") + "\n\n"
+	service.GetHttpClient().Transport = startTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Request: req, Body: io.NopCloser(strings.NewReader(upstream))}, nil
+	})
+	resp, err := startRequest(t, c, info)
+	require.NoError(t, err)
+	prefix := startEvents(rec.snapshot())
+	require.Len(t, prefix, 4)
+	assert.Equal(t, "response.created", prefix[0].Get("type").Str)
+	assert.Equal(t, "response.output_item.added", prefix[1].Get("type").Str)
+	assert.Equal(t, "response.content_part.added", prefix[2].Get("type").Str)
+	assert.Equal(t, "", prefix[2].Get("part.text").Str)
+	assert.Equal(t, "response.output_text.delta", prefix[3].Get("type").Str)
+	assert.Equal(t, " ", prefix[3].Get("delta").Str)
+	assert.Equal(t, prefix[1].Get("item.id").Str, prefix[3].Get("item_id").Str)
+
+	usage, apiErr := openai.OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.Nil(t, requestplugin.FinishStreamStart(c))
+	assert.Equal(t, 7, usage.PromptTokens)
+	assert.Equal(t, 5, usage.CompletionTokens)
+	assert.Equal(t, 12, usage.TotalTokens)
+
+	events := startEvents(rec.snapshot())
+	require.Len(t, events, 9)
+	for index, event := range events {
+		assert.Equal(t, int64(index), event.Get("sequence_number").Int())
+	}
+	placeholder := events[4].Get("item")
+	assert.Equal(t, "response.output_item.done", events[4].Get("type").Str)
+	assert.Equal(t, prefix[1].Get("item.id").Str, placeholder.Get("id").Str)
+	assert.Equal(t, " ", placeholder.Get("content.0.text").Str)
+	assert.Equal(t, "msg_real", events[5].Get("item.id").Str)
+	assert.Equal(t, int64(1), events[5].Get("output_index").Int())
+	assert.Equal(t, "Hello", events[6].Get("delta").Str)
+	completed := events[8].Get("response")
+	require.Len(t, completed.Get("output").Array(), 2)
+	assert.Equal(t, " ", completed.Get("output.0.content.0.text").Str)
+	assert.Equal(t, "msg_real", completed.Get("output.1.id").Str)
+	assert.NotContains(t, rec.snapshot(), "msg_ft_upstream")
+
+	continuation, _ := gin.CreateTestContext(httptest.NewRecorder())
+	body := fmt.Sprintf(`{"model":"gpt-test","input":[%s,{"type":"item_reference","id":%q},{"role":"user","content":"continue"}]}`,
+		completed.Get("output.0").Raw, completed.Get("output.0.id").Str)
+	continuation.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	t.Cleanup(func() { common.CleanupBodyStorage(continuation) })
+	changed, apiErr := service.ResolveResponseAlias(continuation, "gpt-test")
+	require.Nil(t, apiErr)
+	assert.True(t, changed)
+	storage, err := common.GetBodyStorage(continuation)
+	require.NoError(t, err)
+	updatedBody, err := storage.Bytes()
+	require.NoError(t, err)
+	input := gjson.GetBytes(updatedBody, "input").Array()
+	require.Len(t, input, 1)
+	assert.Equal(t, "continue", input[0].Get("content").Str)
+}
+
+func TestStreamStartBuffersUpstreamStartsUntilRealToolOutput(t *testing.T) {
+	c, info, rec, finish := startFixture(t, "before_upstream", true)
+	defer finish()
+	helper.SetEventStreamHeaders(c)
+	startEmptyRequest(t, c, info)
+
+	for _, data := range []string{
+		`{"type":"response.created","sequence_number":0,"response":{"id":"resp_ft_fake"}}`,
+		`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_ft_fake","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`{"type":"response.output_text.delta","sequence_number":2,"output_index":0,"item_id":"msg_ft_fake","delta":" "}`,
+		`{"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"id":"msg_ft_fake","type":"message","role":"assistant","status":"completed","content":[]}}`,
+		`{"type":"response.in_progress","sequence_number":4,"response":{"id":"resp_real","status":"in_progress"}}`,
+		`{"type":"response.output_item.added","sequence_number":5,"output_index":1,"item":{"id":"msg_real","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+	} {
+		require.NoError(t, helper.StringData(c, data))
+	}
+	assert.Len(t, startEvents(rec.Body.String()), 1, "upstream starts and an empty message stay buffered")
+
+	require.NoError(t, helper.StringData(c, `{"type":"response.output_item.added","sequence_number":6,"output_index":2,"item":{"id":"fc_real","type":"function_call","call_id":"call_real","name":"weather","arguments":""}}`))
+	events := startEvents(rec.Body.String())
+	require.Len(t, events, 4)
+	assert.Equal(t, "response.created", events[0].Get("type").Str)
+	assert.Equal(t, "response.in_progress", events[1].Get("type").Str)
+	assert.Equal(t, "response.output_item.added", events[2].Get("type").Str)
+	assert.Equal(t, "msg_real", events[2].Get("item.id").Str)
+	assert.Equal(t, "response.output_item.added", events[3].Get("type").Str)
+	assert.Equal(t, "fc_real", events[3].Get("item.id").Str)
+	assert.Equal(t, int64(2), events[3].Get("output_index").Int())
+	for index, event := range events {
+		assert.Equal(t, int64(index), event.Get("sequence_number").Int())
+	}
+	assert.NotContains(t, rec.Body.String(), "resp_ft_fake")
+	assert.NotContains(t, rec.Body.String(), "msg_ft_fake")
+	require.Nil(t, requestplugin.FinishStreamStart(c))
+}
+
+func TestStreamStartDisabledLeavesUpstreamFramesUntouched(t *testing.T) {
+	for _, responses := range []bool{false, true} {
+		t.Run(fmt.Sprintf("responses=%t", responses), func(t *testing.T) {
+			c, info, rec, finish := startFixture(t, "disabled", responses)
+			defer finish()
+			helper.SetEventStreamHeaders(c)
+			startEmptyRequest(t, c, info)
+			var upstream string
+			if responses {
+				upstream = `{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_ft_fake","type":"message","role":"assistant","content":[]}}`
+			} else {
+				upstream = `{"id":"chatcmpl-real","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`
+			}
+			require.NoError(t, helper.StringData(c, upstream))
+			assert.Contains(t, rec.Body.String(), upstream)
+			assert.False(t, c.GetBool("request_plugin_stream_payload_sent"))
+		})
+	}
+}
+
+func TestStreamStartPlaceholderFilterIsReservedForBuiltInPlugin(t *testing.T) {
+	c, info, _, finish := startFixture(t, `{"testGenericEffect":true,"filterUpstreamPlaceholders":true}`, false)
+	defer finish()
+	egressErr, found := c.Get("fixture_egress_error")
+	require.True(t, found)
+	require.NotNil(t, egressErr)
+	require.Len(t, info.RequestPluginSteps, 1)
+	assert.Equal(t, "invalid_effect", info.RequestPluginSteps[0].Error)
 }
 
 func TestStreamStartUsesClientProtocolAfterConversion(t *testing.T) {
@@ -694,12 +896,12 @@ func TestStreamStartUsesClientProtocolAfterConversion(t *testing.T) {
 func TestStreamStartRetryAndFailures(t *testing.T) {
 	for _, timing := range []string{"before_upstream", "after_connect"} {
 		t.Run(timing, func(t *testing.T) {
-			c, info, rec, finish := startFixture(t, timing, true)
+			c, info, rec, finish := startFixture(t, fmt.Sprintf(`{"timing":%q,"testGenericEffect":true}`, timing), true)
 			service.GetHttpClient().Transport = startTransport(func(req *http.Request) (*http.Response, error) { return nil, errors.New("connection refused") })
 			_, err := startRequest(t, c, info)
 			require.Error(t, err)
 			if timing == "before_upstream" {
-				assert.Len(t, startEvents(rec.Body.String()), 1)
+				assert.Len(t, startEvents(rec.Body.String()), 1, "the configured pre-upstream event is sent before the request")
 			} else {
 				assert.Empty(t, rec.Body.String())
 			}
@@ -747,7 +949,7 @@ func TestStreamStartExclusionsAndEffectValidation(t *testing.T) {
 	require.Error(t, err, "provider plugins cannot emit client events")
 	for _, variant := range []string{"nonstream", "upstream rejection", "nonstream upstream", "canceled", "egress rejected", "non-http", "task"} {
 		t.Run(variant, func(t *testing.T) {
-			c, info, rec, finish := startFixture(t, "after_connect", false)
+			c, info, rec, finish := startFixture(t, `{"timing":"after_connect","testGenericEffect":true}`, false)
 			defer finish()
 			switch variant {
 			case "task":
@@ -795,13 +997,13 @@ func TestStreamStartExclusionsAndEffectValidation(t *testing.T) {
 			if resp != nil {
 				require.NoError(t, resp.Body.Close())
 			}
-			assert.Empty(t, rec.Body.String())
+			assert.Empty(t, rec.Body.String(), "this test uses after-connect mode with an unavailable stream")
 		})
 	}
 }
 
 func TestStreamStartChatKeepsContentToolsAndUsage(t *testing.T) {
-	c, info, rec, finish := startFixture(t, "before_upstream", false)
+	c, info, rec, finish := startFixture(t, `{"firstTokenMode":"space_token"}`, false)
 	defer finish()
 	helper.SetEventStreamHeaders(c)
 	startEmptyRequest(t, c, info)
@@ -817,6 +1019,8 @@ func TestStreamStartChatKeepsContentToolsAndUsage(t *testing.T) {
 	require.Nil(t, requestplugin.FinishStreamStart(c))
 	events := startEvents(rec.Body.String())
 	require.Len(t, events, 3)
+	assert.Equal(t, " ", events[0].Get("choices.0.delta.content").Str)
+	assert.Equal(t, "assistant", events[0].Get("choices.0.delta.role").Str)
 	assert.Equal(t, "hello", events[1].Get("choices.0.delta.content").Str)
 	assert.False(t, events[1].Get("choices.0.delta.role").Exists())
 	assert.Equal(t, "call_1", events[1].Get("choices.0.delta.tool_calls.0.id").Str)
@@ -881,7 +1085,7 @@ export function report(ctx,record){utils.fetch({url:ctx.config.url,method:"POST"
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 	c, info, rec, finish := startFixture(t, "before_upstream", false,
-		`{"id":"duplicate","name":"Other start","plugin":"first-token-optimization","enabled":true,"global":true,"config":{"timing":"before_upstream","delayMinSeconds":0,"delayMaxSeconds":0}}`,
+		`{"id":"duplicate","name":"Other start","plugin":"first-token-optimization","enabled":true,"global":true,"config":{"delayMinSeconds":0,"delayMaxSeconds":0}}`,
 		fmt.Sprintf(`{"id":"observer","name":"Observer","plugin":"start-observer","enabled":true,"global":true,"config":{"url":%q}}`, server.URL))
 	stopKeepAlive := helper.StartStreamKeepAlive(c, time.Hour)
 	t.Cleanup(stopKeepAlive)

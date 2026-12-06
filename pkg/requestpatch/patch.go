@@ -68,10 +68,14 @@ type Effect struct {
 	Timing string
 	// DelayMS delays only a before_upstream start, never the upstream request.
 	DelayMS int
-	// OutputItem adds an empty Responses output item for semantic-event clients.
+	// OutputItem adds a synthetic Responses output item for semantic-event clients.
 	OutputItem bool
-	// CompleteOutputItem closes the empty item immediately for chained gateways.
+	// CompleteOutputItem closes the synthetic Responses item immediately for chained gateways.
 	CompleteOutputItem bool
+	// SpaceToken emits one assistant output space in the synthetic item for either protocol.
+	SpaceToken bool
+	// FilterUpstreamPlaceholders enables first-token filtering for the plugin-managed stream only.
+	FilterUpstreamPlaceholders bool
 }
 
 // Operation is one RFC 6902 operation.
@@ -119,7 +123,7 @@ func decodeEffects(data []byte, allowed ...string) ([]Effect, error) {
 		}
 		switch effect.Type {
 		case EffectStreamStart:
-			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "timing", "delayMs", "outputItem", "completeOutputItem"); err != nil {
+			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "timing", "delayMs", "outputItem", "completeOutputItem", "spaceToken", "filterUpstreamPlaceholders"); err != nil {
 				return nil, err
 			}
 			if err = decodeString(members["timing"], &effect.Timing); err != nil || !slices.Contains([]string{"before_upstream", "after_connect"}, effect.Timing) {
@@ -140,8 +144,21 @@ func decodeEffects(data []byte, allowed ...string) ([]Effect, error) {
 					return nil, fmt.Errorf("effects[%d].completeOutputItem must be a boolean", index)
 				}
 			}
+			if raw, ok := members["spaceToken"]; ok {
+				if isNull(raw) || common.Unmarshal(raw, &effect.SpaceToken) != nil {
+					return nil, fmt.Errorf("effects[%d].spaceToken must be a boolean", index)
+				}
+			}
+			if raw, ok := members["filterUpstreamPlaceholders"]; ok {
+				if isNull(raw) || common.Unmarshal(raw, &effect.FilterUpstreamPlaceholders) != nil {
+					return nil, fmt.Errorf("effects[%d].filterUpstreamPlaceholders must be a boolean", index)
+				}
+			}
 			if effect.CompleteOutputItem && !effect.OutputItem {
 				return nil, fmt.Errorf("effects[%d].completeOutputItem requires outputItem", index)
+			}
+			if effect.SpaceToken && !effect.OutputItem {
+				return nil, fmt.Errorf("effects[%d].spaceToken requires outputItem", index)
 			}
 		case EffectJSONPatch:
 			if err = onlyMembers(members, fmt.Sprintf("effects[%d]", index), "type", "ops"); err != nil {

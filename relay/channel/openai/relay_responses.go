@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -80,6 +81,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	var scannerOptions []helper.StreamScannerOption
+	if info.RequestPluginStreamFilter {
+		scannerOptions = append(scannerOptions, helper.WithFirstResponsePredicate(hasResponsesStreamOutput))
+	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -122,11 +127,43 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 			sr.Done()
 		}
-	})
+	}, scannerOptions...)
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
 	return info.RewriteResponseUsage(accumulator.Finish()), nil
+}
+
+func hasResponsesStreamOutput(data string) bool {
+	eventType := ojson.GetBytes(common.StringToByteSlice(data), "type").String()
+	itemID := ojson.GetBytes(common.StringToByteSlice(data), "item_id").String()
+	if itemID == "" {
+		itemID = ojson.GetBytes(common.StringToByteSlice(data), "item.id").String()
+	}
+	if strings.HasPrefix(itemID, "msg_ft_") {
+		return false
+	}
+
+	switch eventType {
+	case "response.output_text.delta", "response.output_text.done", "response.refusal.delta",
+		"response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+		"response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
+		"response.audio.delta", "response.audio_transcript.delta":
+		text := ojson.GetBytes(common.StringToByteSlice(data), "delta").String()
+		if eventType == "response.output_text.done" {
+			text = ojson.GetBytes(common.StringToByteSlice(data), "text").String()
+		}
+		return text != ""
+	case "response.output_item.added", "response.output_item.done":
+		itemType := ojson.GetBytes(common.StringToByteSlice(data), "item.type").String()
+		return itemType != "" && itemType != "message"
+	case "response.content_part.added":
+		return ojson.GetBytes(common.StringToByteSlice(data), "part.text").String() != ""
+	case "response.image_generation_call.partial_image":
+		return true
+	default:
+		return false
+	}
 }
 
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {

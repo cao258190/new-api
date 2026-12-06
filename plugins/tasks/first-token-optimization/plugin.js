@@ -1,13 +1,13 @@
-/** Schedule a native protocol start event without generating assistant content. */
+/** Configure early native stream starts and optional assistant-space output. */
 export const meta = {
   apiVersion: 1,
   key: "first-token-optimization",
   name: { en: "First token optimization", zh: "首字优化" },
   description: {
-    en: "Send a native start event early for streaming Chat Completions and Responses",
-    zh: "为流式 Chat Completions 和 Responses 提前发送协议开始事件",
+    en: "Filter upstream placeholders and send a native start event early for streaming Chat Completions and Responses",
+    zh: "过滤上游占位事件，并为流式 Chat Completions 和 Responses 提前发送协议开始事件",
   },
-  version: "1.3.0",
+  version: "1.6.0",
   author: { name: "QuantumNous" },
   configSchema: {
     type: "object",
@@ -24,15 +24,42 @@ export const meta = {
           vi: "Mục đầu ra Responses gửi sớm",
         },
         description: {
-          en: "Support sub2api semantic first-token timing; visible-output timing still waits for content",
-          zh: "适配 sub2api 历史兼容首字统计，真实可见输出仍等待内容",
-          "zh-TW": "支援 sub2api 歷史相容首字統計，真實可見輸出仍等待內容",
-          fr: "Compatible avec le délai sémantique de sub2api ; le mode visible attend le contenu",
-          ja: "sub2api の従来の計測に対応し、可視出力の計測は内容の到着を待機",
-          ru: "Для семантического режима sub2api; видимый вывод по-прежнему ожидает содержимое",
-          vi: "Hỗ trợ cách đo tương thích của sub2api; chế độ đầu ra hiển thị vẫn chờ nội dung",
+          en: "Add a Responses message for start-event mode; space mode enables it automatically",
+          zh: "开始事件模式下添加 Responses 消息项；空格模式会自动启用",
+          "zh-TW": "開始事件模式下新增 Responses 訊息項；空格模式會自動啟用",
+          fr: "Ajoute un message Responses au mode événement ; le mode espace l’active automatiquement",
+          ja: "開始イベントモードで Responses メッセージを追加し、空白モードでは自動で有効化",
+          ru: "Добавляет сообщение Responses для режима события; режим пробела включает его автоматически",
+          vi: "Thêm mục Responses cho chế độ sự kiện; chế độ khoảng trắng tự bật mục này",
         },
         default: true,
+      },
+      firstTokenMode: {
+        type: "string",
+        title: {
+          en: "Early output mode",
+          zh: "提前输出方式",
+          "zh-TW": "提前輸出方式",
+          fr: "Mode de sortie anticipée",
+          ja: "先行出力モード",
+          ru: "Режим раннего вывода",
+          vi: "Chế độ đầu ra sớm",
+        },
+        description: {
+          en: "Send a visible assistant space before upstream output; clients that ignore whitespace may still wait for text",
+          zh: "在上游正文前发送可见空格；忽略空白的客户端仍会等待正文",
+          "zh-TW": "在上游正文前傳送可見空格；忽略空白的用戶端仍會等待正文",
+          fr: "Envoyer un espace visible avant la sortie amont ; les clients qui ignorent les espaces peuvent attendre le texte",
+          ja: "上流の出力前に可視空白を送り、空白を無視するクライアントは本文を待つ場合あり",
+          ru: "Отправить видимый пробел до ответа upstream; клиенты, игнорирующие пробелы, могут ждать текст",
+          vi: "Gửi khoảng trắng hiển thị trước nội dung upstream; ứng dụng bỏ qua khoảng trắng vẫn có thể chờ văn bản",
+        },
+        enum: ["start_event", "space_token"],
+        enumTitles: [
+          { en: "Start event only", zh: "仅发送开始事件", "zh-TW": "僅傳送開始事件", fr: "Événement de début uniquement", ja: "開始イベントのみ", ru: "Только событие начала", vi: "Chỉ gửi sự kiện bắt đầu" },
+          { en: "Send a space as first output", zh: "先发送一个空格", "zh-TW": "先傳送一個空格", fr: "Envoyer un espace en premier", ja: "最初に空白を送信", ru: "Сначала отправить пробел", vi: "Gửi khoảng trắng trước" },
+        ],
+        default: "start_event",
       },
       multiHopCompatibility: {
         type: "boolean",
@@ -46,30 +73,15 @@ export const meta = {
           vi: "Tương thích chuyển tiếp nhiều tầng",
         },
         description: {
-          en: "Complete the empty item early to trigger downstream forwarding; may limit sub2api retries",
-          zh: "提前结束空消息项以触发下游转发，可能限制 sub2api 自动重试",
-          "zh-TW": "提前結束空訊息項以觸發下游轉發，可能限制 sub2api 自動重試",
-          fr: "Terminer tôt le message vide pour déclencher le transfert, avec des relances sub2api potentiellement limitées",
-          ja: "空のメッセージを早期に完了して下流へ転送し、sub2api の自動再試行を制限する場合あり",
-          ru: "Раннее завершение пустого сообщения запускает передачу дальше и может ограничить повторы sub2api",
-          vi: "Hoàn tất sớm tin nhắn trống để chuyển tiếp xuống dưới, có thể hạn chế sub2api tự thử lại",
+          en: "Complete the synthetic item early to trigger downstream forwarding; may limit sub2api retries",
+          zh: "提前结束合成消息项以触发下游转发，可能限制 sub2api 自动重试",
+          "zh-TW": "提前結束合成訊息項以觸發下游轉發，可能限制 sub2api 自動重試",
+          fr: "Terminer tôt le message synthétique pour déclencher le transfert ; peut limiter les relances sub2api",
+          ja: "合成メッセージを早期に完了して下流へ転送し、sub2api の自動再試行を制限する場合あり",
+          ru: "Раннее завершение синтетического сообщения запускает передачу дальше и может ограничить повторы sub2api",
+          vi: "Hoàn tất sớm tin nhắn tổng hợp để chuyển tiếp xuống dưới, có thể hạn chế sub2api tự thử lại",
         },
         default: true,
-        visibleWhen: { responsesOutputItem: true },
-      },
-      timing: {
-        type: "string",
-        title: { en: "Start event timing", zh: "开始事件发送时机" },
-        description: {
-          en: "After connection means after receiving successful upstream HTTP headers",
-          zh: "连接成功指已收到上游成功的 HTTP 响应头",
-        },
-        enum: ["before_upstream", "after_connect"],
-        enumTitles: [
-          { en: "Before requesting upstream", zh: "请求上游前" },
-          { en: "After upstream connection succeeds", zh: "上游连接建立成功后" },
-        ],
-        default: "after_connect",
       },
       delayMinSeconds: {
         type: "number",
@@ -95,7 +107,6 @@ export const meta = {
         minimum: 0,
         maximum: 60,
         default: 1,
-        visibleWhen: { timing: "before_upstream" },
       },
       delayMaxSeconds: {
         type: "number",
@@ -121,20 +132,19 @@ export const meta = {
         minimum: 0,
         maximum: 60,
         default: 2,
-        visibleWhen: { timing: "before_upstream" },
       },
     },
   },
 };
 
-/** Reject reversed delay bounds when an instance is saved. */
+/** Reject a delay interval whose lower bound exceeds its upper bound. */
 export function validateConfig(config) {
   if (config.delayMinSeconds > config.delayMaxSeconds) {
     throw new Error("Minimum start delay must not exceed maximum start delay");
   }
 }
 
-/** Queue the native start and optional empty item completion without adding text. */
+/** Schedule filtered stream-start output using the configured delay and optional space. */
 export function egress(ctx, req) {
   if (
     !req.body ||
@@ -147,16 +157,18 @@ export function egress(ctx, req) {
   // ctx.format describes the converted upstream body. Gemini has no stream
   // member; the host checks whether the client uses a supported HTTP stream.
   const config = ctx.config || {};
+  const spaceToken = config.firstTokenMode === "space_token";
+  const outputItem = spaceToken || config.responsesOutputItem !== false;
+  const minDelayMs = Math.ceil((config.delayMinSeconds ?? 1) * 1000);
+  const maxDelayMs = Math.max(minDelayMs, Math.floor((config.delayMaxSeconds ?? 2) * 1000));
   const effect = {
     type: "stream.start",
-    timing: config.timing || "after_connect",
-    outputItem: config.responsesOutputItem !== false,
-    completeOutputItem: config.responsesOutputItem !== false && config.multiHopCompatibility !== false,
+    timing: "before_upstream",
+    delayMs: minDelayMs + Math.floor(Math.random() * (maxDelayMs - minDelayMs + 1)),
+    outputItem,
+    completeOutputItem: outputItem && config.multiHopCompatibility !== false,
+    spaceToken,
+    filterUpstreamPlaceholders: true,
   };
-  if (effect.timing === "before_upstream") {
-    const minMs = Math.ceil((config.delayMinSeconds ?? 1) * 1000);
-    const maxMs = Math.max(minMs, Math.floor((config.delayMaxSeconds ?? 2) * 1000));
-    effect.delayMs = minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
-  }
   return { action: "continue", effects: [effect] };
 }
