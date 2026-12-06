@@ -63,6 +63,24 @@ type streamStartBody struct {
 	ready  chan struct{}
 }
 
+type streamStartProbeOutcome uint8
+
+const (
+	streamStartProbeOutput streamStartProbeOutcome = iota
+	streamStartProbeEnded
+	streamStartProbeBufferLimit
+)
+
+type streamStartProbeBody struct {
+	source     io.ReadCloser
+	cancel     context.CancelFunc
+	frames     chan []byte
+	prefetched bytes.Buffer
+	pending    []byte
+	err        error
+	closeOnce  sync.Once
+}
+
 func (b *streamStartBody) Read(data []byte) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
@@ -85,6 +103,37 @@ func (b *streamStartBody) Close() error {
 	b.cancel()
 	err := b.ReadCloser.Close()
 	<-b.ready
+	return err
+}
+
+func (b *streamStartProbeBody) Read(data []byte) (int, error) {
+	if len(data) == 0 {
+		return 0, nil
+	}
+	if b.prefetched.Len() > 0 {
+		return b.prefetched.Read(data)
+	}
+	if len(b.pending) > 0 {
+		n := copy(data, b.pending)
+		b.pending = b.pending[n:]
+		return n, nil
+	}
+	frame, ok := <-b.frames
+	if !ok {
+		return 0, b.err
+	}
+	b.pending = frame
+	n := copy(data, b.pending)
+	b.pending = b.pending[n:]
+	return n, nil
+}
+
+func (b *streamStartProbeBody) Close() error {
+	var err error
+	b.closeOnce.Do(func() {
+		b.cancel()
+		err = b.source.Close()
+	})
 	return err
 }
 
@@ -170,6 +219,8 @@ func (s *streamStart) send(req *http.Request, send func(*http.Request) (*http.Re
 	type result struct {
 		response  *http.Response
 		body      *streamStartBody
+		probeBody *streamStartProbeBody
+		probe     chan streamStartProbeOutcome
 		err       error
 		streaming bool
 	}
@@ -196,10 +247,19 @@ func (s *streamStart) send(req *http.Request, send func(*http.Request) (*http.Re
 		if got.err != nil || got.response == nil || got.response.Body == nil {
 			return
 		}
-		got.body = &streamStartBody{ReadCloser: got.response.Body, cancel: cancel, ready: make(chan struct{})}
-		got.response.Body = got.body
 		mediaType := strings.ToLower(strings.TrimSpace(got.response.Header.Get("Content-Type")))
 		got.streaming = got.response.StatusCode == http.StatusOK && (mediaType == "" || strings.HasPrefix(mediaType, "text/event-stream"))
+		if got.streaming && s.filterUpstreamPlaceholders {
+			got.probe = make(chan streamStartProbeOutcome, 1)
+			got.probeBody = &streamStartProbeBody{source: got.response.Body, cancel: cancel, frames: make(chan []byte, 1)}
+			got.response.Body = got.probeBody
+			results <- got
+			delivered = true
+			go pumpStreamStartProbe(ctx, got.probeBody, got.probe, s.info.RelayFormat)
+			return
+		}
+		got.body = &streamStartBody{ReadCloser: got.response.Body, cancel: cancel, ready: make(chan struct{})}
+		got.response.Body = got.body
 		results <- got
 		delivered = true
 		if got.streaming {
@@ -212,6 +272,8 @@ func (s *streamStart) send(req *http.Request, send func(*http.Request) (*http.Re
 	defer timer.Stop()
 	timerC, done := timer.C, ctx.Done()
 	var first <-chan struct{}
+	var probe <-chan streamStartProbeOutcome
+	var probeFrames <-chan []byte
 	var got result
 	var startErr error
 wait:
@@ -222,10 +284,33 @@ wait:
 			if startErr != nil || got.err != nil || !got.streaming || s.sent {
 				break wait
 			}
-			first = got.body.ready
+			if got.probe != nil {
+				probe = got.probe
+				probeFrames = got.probeBody.frames
+			} else {
+				first = got.body.ready
+			}
 		case <-first:
 			s.skipped = len(got.body.first) > 0
 			break wait
+		case outcome := <-probe:
+			probe = nil
+			if outcome == streamStartProbeOutput {
+				s.skipped = true
+			} else {
+				startErr = s.start(nil)
+			}
+			break wait
+		case frame, ok := <-probeFrames:
+			if !ok {
+				probeFrames = nil
+				continue
+			}
+			got.probeBody.prefetched.Write(frame)
+			if got.probeBody.prefetched.Len() > 1<<20 {
+				startErr = s.start(nil)
+				break wait
+			}
 		case <-done:
 			startErr = ctx.Err()
 			done = nil
@@ -239,20 +324,40 @@ wait:
 			timerC = nil
 			// Give already available headers and body bytes priority at the
 			// deadline, without waiting for a slow or failing upstream.
-			select {
-			case got = <-results:
-				results = nil
-				if got.err != nil || !got.streaming {
-					break wait
+			if results != nil {
+				select {
+				case got = <-results:
+					results = nil
+					if got.err != nil || !got.streaming {
+						break wait
+					}
+					if got.probe != nil {
+						probe = got.probe
+						probeFrames = got.probeBody.frames
+					} else {
+						first = got.body.ready
+					}
+				default:
 				}
-				first = got.body.ready
-			default:
 			}
 			select {
 			case <-first:
 				s.skipped = len(got.body.first) > 0
 				break wait
 			default:
+			}
+			if probe != nil {
+				select {
+				case outcome := <-probe:
+					probe = nil
+					if outcome == streamStartProbeOutput {
+						s.skipped = true
+						break wait
+					}
+					startErr = s.start(nil)
+					break wait
+				default:
+				}
 			}
 			if startErr = s.start(nil); startErr != nil {
 				cancel()
@@ -506,6 +611,185 @@ func responseFrameHasOutput(root gjson.Result) bool {
 	}
 }
 
+func streamStartSSEFrameEnd(data []byte) (int, bool) {
+	lineEnd := bytes.Index(data, []byte("\n\n"))
+	crlfEnd := bytes.Index(data, []byte("\r\n\r\n"))
+	if crlfEnd >= 0 && (lineEnd < 0 || crlfEnd < lineEnd) {
+		return crlfEnd + len("\r\n\r\n"), true
+	}
+	if lineEnd >= 0 {
+		return lineEnd + len("\n\n"), true
+	}
+	return 0, false
+}
+
+func streamStartSSEFramePayload(frame []byte) []byte {
+	var data []byte
+	for line := range bytes.Lines(frame) {
+		if value, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte("data:")); ok {
+			if len(data) > 0 {
+				data = append(data, '\n')
+			}
+			data = append(data, bytes.TrimPrefix(value, []byte(" "))...)
+		}
+	}
+	return data
+}
+
+type streamStartOutputProbe struct {
+	format         types.RelayFormat
+	placeholderIDs map[string]struct{}
+}
+
+func (p *streamStartOutputProbe) hasOutput(frame []byte) bool {
+	data := streamStartSSEFramePayload(frame)
+	if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) || !gjson.ValidBytes(data) {
+		return false
+	}
+	root := gjson.ParseBytes(data)
+	if p.format != types.RelayFormatOpenAIResponses {
+		return chatFrameHasOutput(root)
+	}
+	switch root.Get("type").Str {
+	case "response.created":
+		if strings.HasPrefix(root.Get("response.id").Str, "resp_ft_") {
+			return false
+		}
+	case "response.output_item.added":
+		item := root.Get("item")
+		itemID := item.Get("id").Str
+		if strings.HasPrefix(itemID, "msg_ft_") && item.Get("type").Str == "message" && item.Get("role").Str == "assistant" {
+			if p.placeholderIDs == nil {
+				p.placeholderIDs = make(map[string]struct{})
+			}
+			p.placeholderIDs[itemID] = struct{}{}
+			return false
+		}
+	}
+	itemID := root.Get("item_id").Str
+	if itemID == "" {
+		itemID = root.Get("item.id").Str
+	}
+	if _, found := p.placeholderIDs[itemID]; itemID != "" && found {
+		return false
+	}
+	return responseFrameHasOutput(root)
+}
+
+func pumpStreamStartProbe(ctx context.Context, body *streamStartProbeBody, outcome chan<- streamStartProbeOutcome, format types.RelayFormat) {
+	defer close(body.frames)
+	readBuffer := make([]byte, 32<<10)
+	var pending []byte
+	var readErr error
+	var bufferedBeforeOutput int
+	probe := streamStartOutputProbe{format: format}
+	reported := false
+	passthrough := false
+	report := func(result streamStartProbeOutcome) {
+		if reported {
+			return
+		}
+		reported = true
+		select {
+		case outcome <- result:
+		case <-ctx.Done():
+		}
+	}
+	writeFrame := func(frame []byte) bool {
+		select {
+		case body.frames <- frame:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	writePending := func() bool {
+		for len(pending) > 0 {
+			n := min(len(pending), len(readBuffer))
+			if !writeFrame(bytes.Clone(pending[:n])) {
+				return false
+			}
+			pending = pending[n:]
+		}
+		return true
+	}
+	for {
+		n, err := body.source.Read(readBuffer)
+		if n > 0 {
+			if passthrough {
+				if !writeFrame(bytes.Clone(readBuffer[:n])) {
+					readErr = ctx.Err()
+					break
+				}
+			} else {
+				pending = append(pending, readBuffer[:n]...)
+				for {
+					end, found := streamStartSSEFrameEnd(pending)
+					if !found {
+						break
+					}
+					frame := bytes.Clone(pending[:end])
+					pending = pending[end:]
+					if !reported {
+						if probe.hasOutput(frame) {
+							report(streamStartProbeOutput)
+							passthrough = true
+						} else {
+							bufferedBeforeOutput += len(frame)
+							if bufferedBeforeOutput > 1<<20 {
+								report(streamStartProbeBufferLimit)
+								passthrough = true
+							}
+						}
+					}
+					if !writeFrame(frame) {
+						readErr = ctx.Err()
+						break
+					}
+					if passthrough {
+						if !writePending() {
+							readErr = ctx.Err()
+						}
+						break
+					}
+				}
+				if readErr != nil {
+					break
+				}
+				if !passthrough && len(pending) > 1<<20 {
+					report(streamStartProbeBufferLimit)
+					passthrough = true
+					if !writePending() {
+						readErr = ctx.Err()
+						break
+					}
+				}
+			}
+		}
+		if readErr != nil {
+			break
+		}
+		if err != nil {
+			readErr = err
+			if len(pending) > 0 && !writePending() {
+				readErr = ctx.Err()
+			}
+			break
+		}
+	}
+	if !reported {
+		report(streamStartProbeEnded)
+	}
+	if readErr == io.EOF {
+		readErr = nil
+	}
+	if readErr == nil {
+		body.err = io.EOF
+	} else {
+		body.err = readErr
+	}
+}
+
 func chatFrameHasOutput(root gjson.Result) bool {
 	choices := root.Get("choices").Array()
 	if len(choices) == 0 {
@@ -583,15 +867,7 @@ func replaceSSEData(frame, data []byte) []byte {
 // takes index zero; real indices shift together and terminal snapshots include it.
 func (w *streamStartWriter) frame(frame []byte) error {
 	s := w.state
-	var data []byte
-	for line := range bytes.Lines(frame) {
-		if value, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte("data:")); ok {
-			if len(data) > 0 {
-				data = append(data, '\n')
-			}
-			data = append(data, bytes.TrimPrefix(value, []byte(" "))...)
-		}
-	}
+	data := streamStartSSEFramePayload(frame)
 	if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
 		if s.filterUpstreamPlaceholders && s.info.RelayFormat == types.RelayFormatOpenAIResponses {
 			if err := w.flushBufferedResponses(); err != nil {

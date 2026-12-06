@@ -288,6 +288,62 @@ func TestStreamStartDelayConfig(t *testing.T) {
 	require.Error(t, err, "timing is fixed instead of selectable")
 }
 
+func TestStreamStartDelayIgnoresFilteredUpstreamPlaceholders(t *testing.T) {
+	c, info, rec, finish := startFixture(t, `{"delayMinSeconds":0.05,"delayMaxSeconds":0.05}`, true)
+	defer finish()
+	reader, upstream := io.Pipe()
+	t.Cleanup(func() { _ = upstream.Close() })
+	started := make(chan struct{})
+	service.GetHttpClient().Transport = startTransport(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader, Request: req}, nil
+	})
+	type responseResult struct {
+		response *http.Response
+		err      error
+	}
+	responseDone := make(chan responseResult, 1)
+	go func() {
+		response, err := startRequest(t, c, info)
+		responseDone <- responseResult{response: response, err: err}
+	}()
+	<-started
+	startAt := time.Now()
+	fakeFrames := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_ft_fake"}}`,
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_ft_fake","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		`data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_ft_fake","delta":" "}`,
+	}, "\n\n") + "\n\n"
+	_, err := io.WriteString(upstream, fakeFrames)
+	require.NoError(t, err)
+	select {
+	case <-responseDone:
+		require.FailNow(t, "filtered placeholders must not cancel the configured start delay")
+	case <-time.After(20 * time.Millisecond):
+	}
+	result := <-responseDone
+	require.NoError(t, result.err)
+	require.NotNil(t, result.response)
+	assert.GreaterOrEqual(t, time.Since(startAt), 40*time.Millisecond, "the configured delay starts after upstream headers")
+	events := startEvents(rec.snapshot())
+	require.Len(t, events, 1)
+	assert.Equal(t, "response.created", events[0].Get("type").Str)
+
+	_, err = io.WriteString(upstream, "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_real\",\"delta\":\"real\"}\n\ndata: [DONE]\n\n")
+	require.NoError(t, err)
+	require.NoError(t, upstream.Close())
+	body, err := io.ReadAll(result.response.Body)
+	require.NoError(t, err)
+	require.NoError(t, result.response.Body.Close())
+	for _, event := range startEvents(string(body)) {
+		require.NoError(t, helper.StringData(c, event.Raw))
+	}
+	assert.NotContains(t, rec.snapshot(), "resp_ft_fake")
+	assert.NotContains(t, rec.snapshot(), "msg_ft_fake")
+	assert.Contains(t, rec.snapshot(), `"delta":"real"`)
+	assert.Len(t, startEvents(rec.snapshot()), 2)
+}
+
 func TestStreamStartDelayDoesNotDelayUpstreamOrPayload(t *testing.T) {
 	for _, responses := range []bool{false, true} {
 		for _, variant := range []string{"slow headers", "slow body", "fast body", "upstream rejection", "nonstream response", "connection failure", "canceled"} {
