@@ -106,6 +106,40 @@ func applyEffects(t *testing.T, body string, result jsplugin.TransformResult) (s
 	return string(patched), header
 }
 
+func TestFirstTokenOptimizationDelayConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		config    string
+		minDelay  int64
+		maxDelay  int64
+		spaceMode bool
+	}{
+		{"saved interval", `{"delayMinSeconds":3,"delayMaxSeconds":5}`, 3000, 5000, false},
+		{"equal bounds give fixed delay", `{"delayMinSeconds":3,"delayMaxSeconds":3}`, 3000, 3000, false},
+		{"space mode keeps configured delay", `{"firstTokenMode":"space_token","delayMinSeconds":3,"delayMaxSeconds":3}`, 3000, 3000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := runRequestPlugin(t, "first-token-optimization", "egress", tc.config,
+				jsplugin.TransformRequest{Body: json.RawMessage(`{"model":"gpt-test","stream":true}`)})
+			require.Equal(t, "continue", result.Action)
+			root := gjson.ParseBytes(result.Effects)
+			require.Len(t, root.Array(), 1)
+			effect := root.Get("0")
+			assert.Equal(t, "before_upstream", effect.Get("timing").Str)
+			assert.True(t, effect.Get("filterUpstreamPlaceholders").Bool())
+			assert.GreaterOrEqual(t, effect.Get("delayMs").Int(), tc.minDelay)
+			assert.LessOrEqual(t, effect.Get("delayMs").Int(), tc.maxDelay)
+			assert.Equal(t, tc.spaceMode, effect.Get("spaceToken").Bool())
+		})
+	}
+
+	plugin, found := jsplugin.DefaultRegistry.Generation().Get("first-token-optimization")
+	require.True(t, found)
+	_, err := plugin.ValidateConfig(json.RawMessage(`{"delayMinSeconds":6,"delayMaxSeconds":5}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Minimum start delay must not exceed maximum start delay")
+}
+
 func TestRequestFilterPlugin(t *testing.T) {
 	const config = `{"rules": [
 		{"id": "falcon", "type": "keyword", "pattern": "Project Falcon"},

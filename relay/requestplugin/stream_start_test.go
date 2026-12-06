@@ -109,6 +109,15 @@ func startFixture(t *testing.T, timing string, responses bool, extra ...string) 
 	if _, configured := savedConfig["multiHopCompatibility"]; !configured {
 		savedConfig["multiHopCompatibility"] = false
 	}
+	if pluginKey == "first-token-optimization" {
+		// Keep stream-frame fixtures immediate unless a test exercises the delay.
+		if _, configured := savedConfig["delayMinSeconds"]; !configured {
+			savedConfig["delayMinSeconds"] = 0
+		}
+		if _, configured := savedConfig["delayMaxSeconds"]; !configured {
+			savedConfig["delayMaxSeconds"] = 0
+		}
+	}
 	encodedConfig, err := common.Marshal(savedConfig)
 	require.NoError(t, err)
 	pluginConfig = string(encodedConfig)
@@ -271,7 +280,8 @@ func TestStreamStartDelayConfig(t *testing.T) {
 			assert.Equal(t, tc.wantSpace, effects[0].SpaceToken)
 			assert.True(t, effects[0].FilterUpstreamPlaceholders)
 			assert.Equal(t, tc.wantOutputItem, effects[0].CompleteOutputItem)
-			assert.False(t, gjson.GetBytes(result.Effects, "0.delayMs").Exists())
+			assert.GreaterOrEqual(t, effects[0].DelayMS, 1000)
+			assert.LessOrEqual(t, effects[0].DelayMS, 2000)
 		})
 	}
 	_, err := plugin.ValidateConfig([]byte(`{"timing":"after_connect"}`))
@@ -1019,7 +1029,7 @@ export function report(ctx,record){utils.fetch({url:ctx.config.url,method:"POST"
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 	c, info, rec, finish := startFixture(t, "before_upstream", false,
-		`{"id":"duplicate","name":"Other start","plugin":"first-token-optimization","enabled":true,"global":true,"config":{}}`,
+		`{"id":"duplicate","name":"Other start","plugin":"first-token-optimization","enabled":true,"global":true,"config":{"delayMinSeconds":0,"delayMaxSeconds":0}}`,
 		fmt.Sprintf(`{"id":"observer","name":"Observer","plugin":"start-observer","enabled":true,"global":true,"config":{"url":%q}}`, server.URL))
 	stopKeepAlive := helper.StartStreamKeepAlive(c, time.Hour)
 	t.Cleanup(stopKeepAlive)
