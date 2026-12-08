@@ -95,6 +95,54 @@ func TestPluginLogVisibilityIsRoleSeparated(t *testing.T) {
 	})
 }
 
+func TestFormatUserLogsRecoversCacheUsageWithoutExposingAuditData(t *testing.T) {
+	for _, tc := range []struct {
+		name, legacy string
+		want         *LogCacheUsage
+	}{
+		{
+			name:   "older dashboard measurement keeps a known zero",
+			legacy: `{"cache_tokens":1000,"admin_info":{"token_usage":{"version":1,"successful":true,"covered":true,"input_tokens":4000,"cache_read_tokens":0,"cache_write_tokens":0}}}`,
+			want:   &LogCacheUsage{InputTokens: 4000},
+		},
+		{
+			name:   "earlier cache measurement is corrected to rewritten settlement usage",
+			legacy: `{"cache_usage":{"input_tokens":4000,"cache_read_tokens":3950,"cache_write_tokens":0},"cache_tokens":3960,"admin_info":{"response_usage":{"before":{"inputTokens":4000,"cacheReadTokens":3960,"cacheWriteTokens":0},"after":{"inputTokens":4000,"cacheReadTokens":3760,"cacheWriteTokens":0}}}}`,
+			want:   &LogCacheUsage{InputTokens: 4000, CacheReadTokens: 3760},
+		},
+		{
+			name:   "Anthropic write buckets do not duplicate the total",
+			legacy: `{"cache_tokens":3000,"cache_write_tokens":500,"cache_creation_tokens":500,"cache_creation_tokens_5m":200,"cache_creation_tokens_1h":300,"usage_semantic":"anthropic","admin_info":{"usage_billing_path":"billing-usage-anthropic"}}`,
+			want:   &LogCacheUsage{InputTokens: 4000, CacheReadTokens: 3000, CacheWriteTokens: 500},
+		},
+		{
+			name:   "OpenAI total already includes cache reads",
+			legacy: `{"cache_tokens":3000,"input_tokens_total":4000,"admin_info":{"usage_billing_path":"billing-usage-openai"}}`,
+			want:   &LogCacheUsage{InputTokens: 4000, CacheReadTokens: 3000},
+		},
+		{
+			name:   "ambiguous legacy zero stays unknown",
+			legacy: `{"cache_tokens":0,"input_tokens_total":4000,"admin_info":{"usage_billing_path":"billing-usage-openai"}}`,
+		},
+		{
+			name:   "new unavailable measurement blocks fallback to rewritten usage",
+			legacy: `{"cache_usage":null,"cache_tokens":3000,"admin_info":{"response_usage":{"before":{"inputTokens":4000,"cacheReadTokens":3000}}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &Log{Type: LogTypeConsume, PromptTokens: 500, Other: tc.legacy}
+			formatUserLogs([]*Log{log}, 0)
+			var got struct {
+				CacheUsage *LogCacheUsage    `json:"cache_usage"`
+				AdminInfo  common.RawMessage `json:"admin_info"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(log.Other, &got))
+			assert.Equal(t, tc.want, got.CacheUsage)
+			assert.Empty(t, got.AdminInfo)
+		})
+	}
+}
+
 func TestLegacyLogOtherVisibilityIsRoleSeparated(t *testing.T) {
 	other := common.MapToJsonStr(map[string]any{
 		"request_path":  "/v1/chat/completions",

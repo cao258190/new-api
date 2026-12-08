@@ -789,6 +789,76 @@ func TestCacheWriteTokensTotal(t *testing.T) {
 	})
 }
 
+func TestPostTextConsumeQuotaRecordsSettledCacheUsage(t *testing.T) {
+	truncate(t)
+	const userID, channelID = 67, 67
+	seedUser(t, userID, 1_000_000)
+	seedChannel(t, channelID)
+
+	for _, tc := range []struct {
+		name, upstream string
+		format         types.RelayFormat
+		rewrite, local bool
+		want           *model.LogCacheUsage
+	}{
+		{
+			name: "settlement records the usage rewrite cache cap", rewrite: true,
+			upstream: `{"input_tokens":4000,"output_tokens":600,"input_tokens_details":{"cached_tokens":3960}}`,
+			want:     &model.LogCacheUsage{InputTokens: 4000, CacheReadTokens: 3760},
+		},
+		{
+			name: "Claude adds ordinary input and writes to cache reads", format: types.RelayFormatClaude,
+			upstream: `{"prompt_tokens":500,"completion_tokens":600,"prompt_tokens_details":{"cached_tokens":3000,"cached_creation_tokens":500},"claude_cache_creation_5_m_tokens":200,"claude_cache_creation_1_h_tokens":300}`,
+			want:     &model.LogCacheUsage{InputTokens: 4000, CacheReadTokens: 3000, CacheWriteTokens: 500},
+		},
+		{
+			name:     "streamed explicit zero is a measured miss",
+			upstream: `{"input_tokens":4000,"output_tokens":600,"input_tokens_details":{"cached_tokens":0}}`,
+			want:     &model.LogCacheUsage{InputTokens: 4000},
+		},
+		{name: "missing cache count is unknown", upstream: `{"input_tokens":4000,"output_tokens":600,"input_tokens_details":{}}`},
+		{name: "cache read above input is invalid", upstream: `{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":1001}}`},
+		{name: "only estimated input is unknown", local: true, upstream: `{"prompt_tokens":4000,"prompt_tokens_details":{"cached_tokens":3000}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, tc.local)
+			info := &relaycommon.RelayInfo{
+				UserId: userID, OriginModelName: "cache-usage-model", UsingGroup: "default", StartTime: time.Now(),
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID}, FinalRequestRelayFormat: tc.format,
+				PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1, CacheRatio: 0.1, CacheCreationRatio: 1.25, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+			}
+			var upstream dto.Usage
+			require.NoError(t, common.UnmarshalJsonStr(tc.upstream, &upstream))
+			usage := dto.MergeUsageNonZero(nil, &upstream)
+			if tc.rewrite {
+				// A 91–95 percent cache cap selects 94 percent for this request.
+				info.ResponseUsageOriginal = usage
+				rewritten := &dto.Usage{InputTokens: 4000, OutputTokens: 600, PromptTokens: 4000,
+					CompletionTokens: 600, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 3760},
+					ResponseUsageRewritten: true, UsageSemantic: dto.BillingUsageSemanticOpenAI}
+				rewritten.BillingUsage = dto.NewCanonicalBillingUsage(rewritten)
+				usage = rewritten
+			}
+			PostTextConsumeQuota(ctx, info, usage, nil)
+
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			var metadata map[string]common.RawMessage
+			require.NoError(t, common.UnmarshalJsonStr(log.Other, &metadata))
+			require.Contains(t, metadata, "cache_usage", "record unavailable measurements explicitly")
+			var got *model.LogCacheUsage
+			require.NoError(t, common.Unmarshal(metadata["cache_usage"], &got))
+			assert.Equal(t, tc.want, got)
+			if tc.rewrite {
+				assert.Equal(t, 4000, log.PromptTokens)
+				assert.JSONEq(t, `3760`, string(metadata["cache_tokens"]))
+			}
+		})
+	}
+}
+
 func TestCalculateTextQuotaSummaryHandlesLegacyClaudeDerivedOpenAIUsage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
