@@ -69,8 +69,14 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useGroupLabel } from '@/hooks/use-group-label'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatNumber,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useUsageLogsPreferencesStore } from '@/stores/usage-logs-preferences-store'
@@ -93,6 +99,7 @@ import {
   renderLogContent,
 } from '../../lib/format'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
+import { formatLogTokenPercent, getLogTokenUsage } from '../../lib/token-usage'
 import {
   getLogTypeConfig,
   isPerCallBilling,
@@ -400,9 +407,12 @@ function BillingBreakdown(props: {
   )
 }
 
+/** Shows the settled cache ratio alongside the log token breakdown. */
 function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { log, other } = props
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const usage = getLogTokenUsage(log, other)
 
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
@@ -414,7 +424,12 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   // cache_creation_tokens counts OpenAI 30-minute and 12-hour writes together.
   const cacheWrite30m =
     cacheWrite12h > 0 ? Math.max(cacheWrite - cacheWrite12h, 0) : 0
-  const hasTokens = promptTokens > 0 || completionTokens > 0
+  const hasTokens =
+    promptTokens > 0 ||
+    completionTokens > 0 ||
+    usage.status === 'available' ||
+    cacheRead > 0 ||
+    cacheWrite > 0
 
   if (!hasTokens) return null
 
@@ -433,6 +448,17 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     label: t('Output Tokens'),
     value: completionTokens.toLocaleString(),
   })
+
+  const rate =
+    usage.status === 'available' && usage.read > 0
+      ? formatLogTokenPercent(usage.read, usage.input, locale)
+      : null
+  if (rate !== null) {
+    rows.push({
+      label: t('Cache hit rate'),
+      value: `${rate} · ${t('Cache Read')} ${formatNumber(usage.read, locale)} / ${t('Total input tokens')} ${formatNumber(usage.input, locale)}`,
+    })
+  }
 
   if (cacheRead > 0) {
     rows.push({

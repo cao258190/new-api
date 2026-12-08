@@ -209,6 +209,11 @@ export interface LogOtherData {
       client_first_response_ms: number
       upstream_first_response_ms?: number
     }
+    /** Normalized input and cache reads captured before and after usage plugins. */
+    response_usage?: {
+      before?: { inputTokens: number; cacheReadTokens: number }
+      after?: { inputTokens: number; cacheReadTokens: number }
+    }
     is_multi_key?: boolean
     multi_key_index?: number
     use_channel?: number[]
@@ -277,7 +282,16 @@ export interface LogOtherData {
   audio_output?: number
   text_input?: number
   text_output?: number
+  input_tokens_total?: number
+  usage_semantic?: string
   cache_tokens?: number
+  /** Settled cache counts. Null means the request's rate could not be measured. */
+  cache_usage?: {
+    input_tokens: number
+    cache_read_tokens: number
+    cache_write_tokens: number
+  } | null
+  cache_write_tokens?: number
   image_cache_tokens?: number
   billing_tokens?: Record<string, number>
   cache_creation_tokens?: number

@@ -264,6 +264,7 @@ type OpenAIVideoResponse struct {
 }
 
 type InputTokenDetails struct {
+	cachedTokensReported bool
 	CachedTokens         int                 `json:"cached_tokens"`
 	CachedTokensDetails  *CachedTokenDetails `json:"cached_tokens_details,omitempty"`
 	CachedCreationTokens int                 `json:"cached_creation_tokens,omitempty"`
@@ -281,6 +282,30 @@ type InputTokenDetails struct {
 	// takes the larger of this value, CacheWriteTokens, and CachedCreationTokens,
 	// and does not add them.
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+}
+
+// UnmarshalJSON retains the presence of cached_tokens for usage analytics.
+func (d *InputTokenDetails) UnmarshalJSON(data []byte) error {
+	type detailFields InputTokenDetails
+	fields := struct {
+		*detailFields
+		CachedTokens *int `json:"cached_tokens"`
+	}{detailFields: (*detailFields)(d)}
+	if err := kitutil.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if fields.CachedTokens != nil {
+		d.CachedTokens = *fields.CachedTokens
+		d.cachedTokensReported = true
+	}
+	return nil
+}
+
+// ReportsCacheRead distinguishes a measured zero from an omitted cache count.
+func (d InputTokenDetails) ReportsCacheRead() bool {
+	details := d.CachedTokensDetails
+	return d.cachedTokensReported || d.CachedTokens != 0 ||
+		details != nil && (details.TextTokens != nil || details.ImageTokens != nil || details.AudioTokens != nil)
 }
 
 // CacheWriteTokenDetails is OpenAI's split of cache writes by lifetime. The

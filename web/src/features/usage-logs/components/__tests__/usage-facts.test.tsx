@@ -112,6 +112,24 @@ test('shows the recorded request and response models in log details', () => {
   queryClient.clear()
 })
 
+test('explains the cache hit rate using settled reads and total input', () => {
+  const queryClient = renderDetails(
+    {
+      cache_tokens: 100,
+      cache_usage: {
+        input_tokens: 4000,
+        cache_read_tokens: 3012,
+        cache_write_tokens: 500,
+      },
+    },
+    2000
+  )
+  expect(rowValue('Cache hit rate')).toBe(
+    '75% · Cache Read 3,012 / Total input tokens 4,000'
+  )
+  queryClient.clear()
+})
+
 test('splits OpenAI cache writes into 30-minute and 12-hour rows with their prices', () => {
   const queryClient = renderDetails(
     {

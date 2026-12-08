@@ -51,6 +51,11 @@ const log = usageLogSchema.parse({
   other: JSON.stringify({
     cache_tokens: 300,
     cache_creation_tokens_5m: 200,
+    cache_usage: {
+      input_tokens: 4000,
+      cache_read_tokens: 3000,
+      cache_write_tokens: 500,
+    },
     model_ratio: 1,
   }),
 })
@@ -78,6 +83,7 @@ function Fixture(props: {
         table={table}
         logCategory='common'
         isLoading={props.loading}
+        isAdmin={props.admin ?? true}
       />
     </>
   )
@@ -218,12 +224,25 @@ it('respects hidden columns and omits admin fields in the self view', () => {
   expect(screen.queryByText('enterprise-production')).not.toBeInTheDocument()
 })
 
-it('keeps input, output and cache quantities readable without empty metric cells', () => {
+it('opens a token breakdown from the mobile card with the keyboard', async () => {
+  const user = userEvent.setup()
   renderLogs()
-  expect(screen.getByText('Input')).toBeVisible()
-  expect(screen.getByText('Output')).toBeVisible()
-  expect(screen.getByText(/300/)).toBeVisible()
-  expect(screen.getByText('Cache ↑ 200')).toBeVisible()
+  const trigger = screen.getByRole('button', {
+    name: 'Input 4,000, Output 800, Cache Read 3,000 (75%), Cache Write 500',
+  })
+  expect(trigger).toHaveTextContent('In4,000Out800Read3,00075%Write500')
+  trigger.focus()
+  await user.keyboard(' ')
+  const detail = within(
+    await screen.findByRole('dialog', { name: `Token details · ${longName}` })
+  )
+  expect(detail.getByText('Cache Write')).toBeVisible()
+  expect(detail.getByText('Uncached')).toBeVisible()
+  expect(detail.getByText('Total').nextElementSibling).toHaveTextContent(
+    '4,800'
+  )
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
 it('shows the established empty state when no logs exist', () => {

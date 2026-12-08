@@ -483,7 +483,7 @@ func TestMultimodalEmbeddingResponse(t *testing.T) {
 
 			var got dto.EmbeddingResponse
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &got))
-			assert.Equal(t, dto.EmbeddingResponse{Object: "list", Data: tt.wantData, Model: tt.model, Usage: *tt.wantUsage}, got)
+			assert.EqualExportedValues(t, dto.EmbeddingResponse{Object: "list", Data: tt.wantData, Model: tt.model, Usage: *tt.wantUsage}, got)
 		})
 	}
 }

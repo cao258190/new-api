@@ -4,10 +4,10 @@ export const meta = {
   key: "usage-rewrite",
   name: { en: "Token usage rewrite", zh: "Token 用量改写" },
   description: {
-    en: "Adjust uncached input and output quantities for reporting and billing",
-    zh: "调整未命中缓存的输入和输出用量，用于返回和计费",
+    en: "Adjust cache reads, uncached input and output for reporting and billing",
+    zh: "调整缓存读取、未命中输入和输出用量，用于返回和计费",
   },
-  version: "1.2.0",
+  version: "1.3.0",
   author: { name: "QuantumNous" },
   configSchema: {
     type: "object",
@@ -22,6 +22,37 @@ export const meta = {
         minimum: 0,
         maximum: 2147483647,
         default: 0,
+      },
+      cacheReadMinPercent: {
+        type: "integer",
+        title: { en: "Minimum cache read cap", zh: "缓存读取比例上限最小值" },
+        description: {
+          en: "Lowest cap as a percentage of total input",
+          zh: "按总输入计算的最低上限百分比",
+        },
+        minimum: 0,
+        maximum: 100,
+        default: 100,
+      },
+      cacheReadMaxPercent: {
+        type: "integer",
+        title: { en: "Maximum cache read cap", zh: "缓存读取比例上限最大值" },
+        description: {
+          en: "Highest cap as a percentage of total input",
+          zh: "按总输入计算的最高上限百分比",
+        },
+        minimum: 0,
+        maximum: 100,
+        default: 100,
+      },
+      cacheReadToWrite: {
+        type: "boolean",
+        title: { en: "Convert reduced cache reads to writes", zh: "减少的缓存读取转为写入" },
+        description: {
+          en: "Count reduced cache reads as writes when enabled and as uncached input otherwise",
+          zh: "开启后将减少的缓存读取计为写入，关闭时计为未命中输入",
+        },
+        default: false,
       },
       uncachedInputTokens: {
         type: "integer",
@@ -72,26 +103,44 @@ export const meta = {
   },
 };
 
+/** Reject a cache read cap range whose endpoints are reversed. */
+export function validateConfig(config) {
+  if (config.cacheReadMinPercent > config.cacheReadMaxPercent) {
+    throw new Error("Minimum cache read cap must not exceed maximum cache read cap");
+  }
+}
+
 /**
- * Skip all rewriting below the total input threshold (including caches).
- * Equality applies the policy; an absent or zero threshold has no minimum.
- * Retain a fixed uncached quantity, capped at the actual uncached input, and move
- * the remainder into cache writes. A missing fixed quantity keeps the legacy
- * percentage behavior; an explicit zero moves all uncached input into writes.
- * Existing cache reads, write lifetimes and total input remain intact.
+ * Cap reads at a request-stable percentage of total input. The excess becomes
+ * uncached input or cache writes, independently of the retention policy for
+ * originally uncached input. All input and output rules honor the input threshold.
+ * A host without a request ID uses the upper end of the range.
  */
 export function usage(ctx, tokens) {
   const config = ctx.config || {};
   if (tokens.inputTokens < (config.minInputTokens ?? 0)) {
-    return { action: "continue", usage: tokens };
+    return { action: "continue" };
   }
-  const inputPercent = config.uncachedInputPercent === undefined ? 100 : config.uncachedInputPercent;
-  const outputPercent = config.outputPercent === undefined ? 100 : config.outputPercent;
+
+  const minReadPercent = config.cacheReadMinPercent ?? 100;
+  let readPercent = config.cacheReadMaxPercent ?? 100;
+  if (minReadPercent < readPercent && ctx.requestId &&
+      tokens.cacheReadTokens * 100 > tokens.inputTokens * minReadPercent) {
+    const seed = parseInt(utils.sha256(ctx.requestId).slice(0, 8), 16);
+    readPercent = minReadPercent + (seed % (readPercent - minReadPercent + 1));
+  }
+  const readLimit = Math.floor((tokens.inputTokens * readPercent) / 100);
+  const cacheReadTokens = Math.min(tokens.cacheReadTokens, readLimit);
+  const reducedReads = tokens.cacheReadTokens - cacheReadTokens;
+
   const uncached = tokens.inputTokens - tokens.cacheReadTokens - tokens.cacheWriteTokens;
-  const retained = config.uncachedInputTokens === undefined ? Math.floor((uncached * inputPercent) / 100) : Math.min(uncached, config.uncachedInputTokens);
-  const addedWrites = uncached - retained;
+  const retained = config.uncachedInputTokens === undefined
+    ? Math.floor((uncached * (config.uncachedInputPercent ?? 100)) / 100)
+    : Math.min(uncached, config.uncachedInputTokens);
+  const addedWrites = uncached - retained + (config.cacheReadToWrite ? reducedReads : 0);
   const patch = {
-    outputTokens: Math.floor((tokens.outputTokens * outputPercent) / 100),
+    outputTokens: Math.floor((tokens.outputTokens * (config.outputPercent ?? 100)) / 100),
+    cacheReadTokens,
     cacheWriteTokens: tokens.cacheWriteTokens + addedWrites,
     cacheWrite1hTokens: tokens.cacheWrite1hTokens,
     cacheWrite12hTokens: tokens.cacheWrite12hTokens,

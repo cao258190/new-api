@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export function isContentSizedColumn(columnId: string): boolean {
-  return columnId === 'actions'
+import type { Column } from '@tanstack/react-table'
+
+/** Identifies columns whose contents set their width in the shared table. */
+export function isContentSizedColumn<TData>(
+  column: Pick<Column<TData, unknown>, 'id' | 'columnDef'>
+): boolean {
+  return column.id === 'actions' || column.columnDef.meta?.contentSized === true
 }

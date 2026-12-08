@@ -229,7 +229,8 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.
-func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
+func formatLogOtherJSON(log *Log, visibility logOtherVisibility) string {
+	value := log.Other
 	if value == "" {
 		return ""
 	}
@@ -243,6 +244,12 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 	}
 
 	changed := false
+	if counts := legacyLogCacheUsage(log, values); counts != nil {
+		if data, err := common.Marshal(counts); err == nil && string(data) != string(values["cache_usage"]) {
+			values["cache_usage"] = data
+			changed = true
+		}
+	}
 	if visibility == logOtherVisibilityUser {
 		// Operator diagnostics include historical top-level processing records.
 		for _, key := range []string{logOtherAdminInfoKey, logOtherRootInfoKey, logOtherAuditInfoKey, "request_plugins"} {
@@ -258,7 +265,7 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 			}
 		}
 	} else {
-		changed = normalizeLegacyRejectReason(values)
+		changed = normalizeLegacyRejectReason(values) || changed
 		if visibility == logOtherVisibilityAdmin {
 			if _, exists := values[logOtherRootInfoKey]; exists {
 				delete(values, logOtherRootInfoKey)
