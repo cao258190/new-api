@@ -217,6 +217,34 @@ test.each([true, false])(
   }
 )
 
+test('hides plugin cache-hit rates when the reported read count is zero', async () => {
+  const user = userEvent.setup()
+  render(
+    <LogTokenSummary
+      log={log}
+      isAdmin
+      other={{
+        cache_usage: {
+          input_tokens: 4000,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+        },
+        admin_info: {
+          response_usage: {
+            before: { inputTokens: 4000, cacheReadTokens: 0 },
+            after: { inputTokens: 4000, cacheReadTokens: 0 },
+          },
+        },
+      }}
+    />
+  )
+
+  await user.tab()
+  const detail = await screen.findByRole('tooltip')
+  expect(within(detail).queryByText('Cache hit rate before plugins')).toBeNull()
+  expect(within(detail).queryByText('Cache hit rate after plugins')).toBeNull()
+})
+
 test.each([
   [
     'Claude ordinary input',

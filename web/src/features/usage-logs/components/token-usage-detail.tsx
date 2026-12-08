@@ -47,16 +47,22 @@ export function TokenUsageDetail({
 
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { input, output, read, write, uncached, total } = usage
-  const before = formatLogTokenPercent(
-    audit?.before?.cacheReadTokens,
-    audit?.before?.inputTokens,
-    locale
-  )
-  const after = formatLogTokenPercent(
-    audit?.after?.cacheReadTokens,
-    audit?.after?.inputTokens,
-    locale
-  )
+  const before =
+    audit?.before && audit.before.cacheReadTokens > 0
+      ? formatLogTokenPercent(
+          audit.before.cacheReadTokens,
+          audit.before.inputTokens,
+          locale
+        )
+      : null
+  const after =
+    audit?.after && audit.after.cacheReadTokens > 0
+      ? formatLogTokenPercent(
+          audit.after.cacheReadTokens,
+          audit.after.inputTokens,
+          locale
+        )
+      : null
 
   const rows: {
     label: string
