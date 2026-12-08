@@ -168,6 +168,9 @@ type TransformContext struct {
 	Channel *TransformChannel `json:"channel,omitempty"`
 	Attempt int               `json:"attempt"`
 	User    TransformUser     `json:"user,omitzero"`
+	// RequestID is the host-generated ID shared by all usage snapshots
+	// and retries of a request. It is exposed only to the usage hook.
+	RequestID string `json:"requestId,omitempty"`
 	// Token is nil when the request has none.
 	Token *TransformToken `json:"token,omitempty"`
 	// Client and Session are host-specific: the client the host recognized

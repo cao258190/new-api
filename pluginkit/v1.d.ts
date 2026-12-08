@@ -313,8 +313,13 @@ export interface TokenUsage {
 }
 /** An omitted quantity is preserved; explicit zero replaces it. No effects, price overrides or rejection are allowed. */
 export type UsageResult = {action: "continue"; usage?: Partial<TokenUsage>; findings?: readonly TransformFinding[]; notice?: LocalizedText};
+/** Context shared by all usage snapshots of a request. */
+export interface UsageContext extends TransformContext {
+  /** Host-generated request ID, stable through streaming and retries. Optional on other hosts. */
+  requestId?: string;
+}
 /** Rewrite text HTTP usage before publication and settlement. With the same input total and cache breakdown, rewritten input must not vary with outputTokens; a stream may publish input before final output. No network. Failures skip the instance for this attempt and retain valid quantities, including already published input. Explicit image/audio token breakdowns are unchecked; tasks, image/audio endpoints, Realtime and WebSocket sessions do not use this hook. */
-export declare function usage(ctx: TransformContext, tokens: Readonly<TokenUsage>): UsageResult;
+export declare function usage(ctx: UsageContext, tokens: Readonly<TokenUsage>): UsageResult;
 /** One finished request. request.body is the client body after ingress, null when it is not JSON. The response keeps its first 1 MiB: body for a non-stream response (JSON as its value, other text as a string, binary left out, left out when truncated), events for a stream (whole events, [DONE] and comments left out). usage is absent when nothing was billed; quota is 0 when nothing was charged. error is the error the client received. requestPlugins holds the entries of other.request_plugins. A WebSocket or Realtime response has stream true, contentType "" and the events the client received; Realtime has a null request.body and leaves audio deltas out. A task has task instead of response. */
 export interface ReportRecord {
   requestId: string;

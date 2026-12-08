@@ -50,14 +50,15 @@ type usageTarget struct {
 type usageCheck struct {
 	ctx       context.Context
 	call      Call
+	requestID string
 	targets   []*usageTarget
 	lastInput jsplugin.TokenUsage
 	lastValue jsplugin.TokenUsage
 	hasLast   bool
 }
 
-func newUsageCheck(ctx context.Context, plan *Plan, call Call) *usageCheck {
-	check := &usageCheck{ctx: ctx, call: call}
+func newUsageCheck(ctx context.Context, plan *Plan, call Call, requestID string) *usageCheck {
+	check := &usageCheck{ctx: ctx, call: call, requestID: requestID}
 	for _, instance := range plan.scope(jsplugin.UsageHook, call.Group, call.Model, call.channelType(), call.Bound) {
 		plugin := plan.plugins[instance.Plugin]
 		check.targets = append(check.targets, &usageTarget{
@@ -79,7 +80,7 @@ func attachUsage(c *gin.Context, plan *Plan, format types.RelayFormat, info *rel
 	}
 	call := attemptCall(c, info)
 	call.Format = string(format)
-	check := newUsageCheck(c.Request.Context(), plan, call)
+	check := newUsageCheck(c.Request.Context(), plan, call, info.RequestId)
 	if len(check.targets) == 0 {
 		return
 	}
@@ -174,7 +175,7 @@ func (check *usageCheck) run(before jsplugin.TokenUsage, semantic string) jsplug
 			Stage: jsplugin.UsageHook, Format: call.Format, Path: call.Path, Model: call.Model,
 			UpstreamModel: call.UpstreamModel, Group: call.Group, Channel: call.Channel, Attempt: call.Attempt,
 			User: call.User, Token: call.Token, Instance: jsplugin.TransformInstance{ID: target.instance.ID, Name: target.instance.Name},
-			Config: target.instance.Config,
+			Config: target.instance.Config, RequestID: check.requestID,
 		}, current)
 		target.step.DurationMS += time.Since(started).Milliseconds()
 		if err == nil && semantic == dto.BillingUsageSemanticAnthropic && result.Usage.CacheWrite12hTokens != 0 {
@@ -359,7 +360,7 @@ func responseUsageWithCounts(original *dto.Usage, counts jsplugin.TokenUsage) *d
 
 // dryRunUsage uses the same checked pipeline without a provider or settlement.
 func dryRunUsage(ctx context.Context, plan *Plan, call Call, before jsplugin.TokenUsage, result *DryRunResult) {
-	check := newUsageCheck(ctx, plan, call)
+	check := newUsageCheck(ctx, plan, call, common.NewRequestId())
 	semantic := dto.BillingUsageSemanticOpenAI
 	if types.RelayFormat(call.Format) == types.RelayFormatClaude {
 		semantic = dto.BillingUsageSemanticAnthropic

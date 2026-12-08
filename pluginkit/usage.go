@@ -76,7 +76,11 @@ func (p *LoadedPlugin) CallTokenUsage(ctx context.Context, tctx TransformContext
 	tctx.Stage, tctx.Media = UsageHook, nil
 	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
 	callCtx := context.WithValue(WithFetcher(ctx, nil), transformContextKey{}, &tctx)
-	value, _, err := p.Engine.call(callCtx, callOptions{}, UsageHook, nil, p.transformHookContext(&tctx), map[string]any{
+	hookCtx := p.transformHookContext(&tctx)
+	if tctx.RequestID != "" {
+		hookCtx["requestId"] = tctx.RequestID
+	}
+	value, _, err := p.Engine.call(callCtx, callOptions{}, UsageHook, nil, hookCtx, map[string]any{
 		"inputTokens": usage.InputTokens, "outputTokens": usage.OutputTokens,
 		"cacheReadTokens": usage.CacheReadTokens, "cacheWriteTokens": usage.CacheWriteTokens,
 		"cacheWrite1hTokens": usage.CacheWrite1hTokens, "cacheWrite12hTokens": usage.CacheWrite12hTokens,

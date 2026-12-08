@@ -2209,7 +2209,7 @@ export function usage() { return {action: "continue", usage: {cacheWriteTokens: 
 		plan := NewPlan()
 		require.NotNil(t, plan)
 		setInstances(t, `[]`)
-		check := newUsageCheck(context.Background(), plan, Call{Group: "vip", Model: "gpt", Bound: []string{"channel", "global"}})
+		check := newUsageCheck(context.Background(), plan, Call{Group: "vip", Model: "gpt", Bound: []string{"channel", "global"}}, "req-1")
 		before := jsplugin.TokenUsage{InputTokens: 100, CacheReadTokens: 89, OutputTokens: 2000}
 		after := check.run(before, dto.BillingUsageSemanticOpenAI)
 		assert.Equal(t, 6, after.CacheWriteTokens)
@@ -2223,7 +2223,7 @@ export function usage() { return {action: "continue", usage: {cacheWriteTokens: 
 		t.Run(failure+" preserves published input and isolates retries", func(t *testing.T) {
 			setInstances(t, fmt.Sprintf(`[{"id":"one","name":"One","plugin":"rp-usage","enabled":true,"global":true,"config":{"move":8,"%s":true}}]`, failure))
 			plan := NewPlan()
-			check := newUsageCheck(context.Background(), plan, Call{Group: "default", Model: "gpt"})
+			check := newUsageCheck(context.Background(), plan, Call{Group: "default", Model: "gpt"}, "req-1")
 			before := jsplugin.TokenUsage{InputTokens: 100, CacheReadTokens: 89}
 			first := check.run(before, dto.BillingUsageSemanticOpenAI)
 			assert.Equal(t, 8, first.CacheWriteTokens)
@@ -2234,11 +2234,45 @@ export function usage() { return {action: "continue", usage: {cacheWriteTokens: 
 			assert.Equal(t, "fail", check.targets[0].step.Action)
 			assert.Equal(t, final, check.run(before, dto.BillingUsageSemanticOpenAI))
 			before.OutputTokens = 0
-			retry := newUsageCheck(context.Background(), plan, Call{Group: "default", Model: "gpt", Attempt: 1})
+			retry := newUsageCheck(context.Background(), plan, Call{Group: "default", Model: "gpt", Attempt: 1}, "req-1")
 			assert.Equal(t, first, retry.run(before, dto.BillingUsageSemanticOpenAI))
 			assert.Equal(t, "continue", retry.targets[0].step.Action)
 		})
 	}
+	t.Run("cache read range follows the request through streaming and retries", func(t *testing.T) {
+		setInstances(t, `[{"id":"one","name":"One","plugin":"usage-rewrite","enabled":true,"global":true,
+			"config":{"cacheReadMinPercent":85,"cacheReadMaxPercent":90}}]`)
+		plan := NewPlan()
+		var caps []int
+		for _, requestID := range []string{"a", "b"} {
+			c := newContext(`{"stream":true}`, "default")
+			info := newInfo()
+			info.RequestId, info.IsStream = requestID, true
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			attachUsage(c, plan, types.RelayFormatOpenAI, info)
+
+			sample := dto.Usage{PromptTokens: 100, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 95}}
+			first := info.RewriteResponseUsage(&sample)
+			cap := first.PromptTokensDetails.CachedTokens
+			assert.GreaterOrEqual(t, cap, 85)
+			assert.LessOrEqual(t, cap, 90)
+			caps = append(caps, cap)
+
+			sample.CompletionTokens = 2000
+			final := info.RewriteResponseUsage(&sample)
+			assert.Equal(t, cap, final.PromptTokensDetails.CachedTokens)
+			assert.Equal(t, 2000, final.CompletionTokens)
+			assert.Equal(t, "continue", stepOf(t, info.RequestPluginSteps, "one", jsplugin.UsageHook).Action)
+
+			sample.PromptTokens, sample.PromptTokensDetails.CachedTokens = 200, 190
+			assert.Equal(t, 2*cap, info.RewriteResponseUsage(&sample).PromptTokensDetails.CachedTokens)
+
+			info.RetryIndex++
+			attachUsage(c, plan, types.RelayFormatOpenAI, info)
+			assert.Equal(t, 2*cap, info.RewriteResponseUsage(&sample).PromptTokensDetails.CachedTokens)
+		}
+		assert.NotEqual(t, caps[0], caps[1])
+	})
 	t.Run("dry run enforces protocol cache lifetimes", func(t *testing.T) {
 		setInstances(t, `[]`)
 		for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude} {

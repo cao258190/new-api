@@ -59,7 +59,23 @@ func TestUsageRewritePlugin(t *testing.T) {
 		want   jsplugin.TokenUsage
 	}{
 		{"defaults preserve usage", `{}`, initial, initial},
-		{"below total input threshold skips every rewrite", `{"minInputTokens":101,"uncachedInputTokens":3,"outputPercent":0}`, initial, initial},
+		{"below total input threshold skips every rewrite", `{"minInputTokens":101,"cacheReadMinPercent":80,"cacheReadMaxPercent":80,"uncachedInputTokens":3,"outputPercent":0}`, initial, initial},
+		{"cap does not raise existing cache reads", `{"cacheReadMinPercent":90,"cacheReadMaxPercent":90}`, initial, initial},
+		{"uncached input stays uncached when there are no reads", `{"cacheReadMinPercent":80,"cacheReadMaxPercent":80,"cacheReadToWrite":true}`, jsplugin.TokenUsage{InputTokens: 100}, jsplugin.TokenUsage{InputTokens: 100}},
+		{"zero cap moves all reads to ordinary input", `{"cacheReadMinPercent":0,"cacheReadMaxPercent":0}`, initial, jsplugin.TokenUsage{InputTokens: 100, OutputTokens: 2000}},
+		{"reduced reads stay uncached alongside legacy retention", `{"cacheReadMinPercent":80,"cacheReadMaxPercent":80,"uncachedInputTokens":3}`, initial, jsplugin.TokenUsage{InputTokens: 100, OutputTokens: 2000, CacheReadTokens: 80, CacheWriteTokens: 8}},
+		{
+			"read conversion uses the selected lifetime and preserves prior writes",
+			`{"cacheReadMinPercent":80,"cacheReadMaxPercent":80,"cacheReadToWrite":true,"cacheWriteTtl":"12h"}`,
+			jsplugin.TokenUsage{InputTokens: 101, CacheReadTokens: 90, CacheWriteTokens: 3, CacheWrite12hTokens: 1},
+			jsplugin.TokenUsage{InputTokens: 101, CacheReadTokens: 80, CacheWriteTokens: 13, CacheWrite12hTokens: 11},
+		},
+		{
+			"an older host without a request ID uses the upper end",
+			`{"cacheReadMinPercent":85,"cacheReadMaxPercent":90}`,
+			jsplugin.TokenUsage{InputTokens: 100, CacheReadTokens: 95},
+			jsplugin.TokenUsage{InputTokens: 100, CacheReadTokens: 90},
+		},
 		{"threshold includes cached input and applies at equality", `{"minInputTokens":100,"uncachedInputTokens":3,"outputPercent":50}`, initial, jsplugin.TokenUsage{InputTokens: 100, OutputTokens: 1000, CacheReadTokens: 89, CacheWriteTokens: 8}},
 		{"above threshold applies fixed retention", `{"minInputTokens":99,"uncachedInputTokens":3}`, initial, jsplugin.TokenUsage{InputTokens: 100, OutputTokens: 2000, CacheReadTokens: 89, CacheWriteTokens: 8}},
 		{"fixed retention keeps three uncached", `{"uncachedInputTokens":3}`, initial, jsplugin.TokenUsage{InputTokens: 100, OutputTokens: 2000, CacheReadTokens: 89, CacheWriteTokens: 8}},
@@ -87,6 +103,15 @@ func TestUsageRewritePlugin(t *testing.T) {
 		})
 	}
 	for _, config := range []string{`{"minInputTokens":-1}`, `{"minInputTokens":2147483648}`, `{"minInputTokens":0.5}`, `{"uncachedInputTokens":-1}`, `{"uncachedInputTokens":2147483648}`, `{"uncachedInputTokens":0.5}`, `{"uncachedInputTokens":"3"}`, `{"uncachedInputTokens":null}`, `{"uncachedInputPercent":-1}`, `{"uncachedInputPercent":101}`, `{"uncachedInputPercent":0.5}`, `{"outputPercent":101}`, `{"cacheWriteTtl":"forever"}`} {
+		_, err := plugin.ValidateConfig(json.RawMessage(config))
+		require.Error(t, err, config)
+	}
+	for _, config := range []string{
+		`{"cacheReadMinPercent":-1}`,
+		`{"cacheReadMaxPercent":101}`,
+		`{"cacheReadMinPercent":85.5,"cacheReadMaxPercent":90}`,
+		`{"cacheReadMinPercent":90,"cacheReadMaxPercent":85}`,
+	} {
 		_, err := plugin.ValidateConfig(json.RawMessage(config))
 		require.Error(t, err, config)
 	}

@@ -161,6 +161,8 @@ export function usage(ctx) { return {action: "continue", usage: ctx.config.patch
 		{name: "Responses legacy percentage after request preparation", plugin: "usage-rewrite", config: `{"uncachedInputPercent":30,"outputPercent":50}`, responses: true, input: 100, read: 89, write: 8, output: 1000, cost: 30278},
 		{name: "Responses stream below threshold preserves original usage and charge", plugin: "usage-rewrite", config: `{"minInputTokens":101,"uncachedInputTokens":3,"outputPercent":50}`, responses: true, stream: true, input: 100, read: 89, output: 2000, cost: 60398},
 		{name: "Responses at threshold rewrites usage and charge", plugin: "usage-rewrite", config: `{"minInputTokens":100,"uncachedInputTokens":3,"outputPercent":50}`, responses: true, input: 100, read: 89, write: 8, output: 1000, cost: 30278},
+		{name: "Responses stream bills reduced reads as ordinary input", plugin: "usage-rewrite", config: `{"cacheReadMinPercent":80,"cacheReadMaxPercent":80}`, responses: true, stream: true, input: 100, read: 80, output: 2000, cost: 60560},
+		{name: "Claude bills reduced reads as cache writes", plugin: "usage-rewrite", config: `{"cacheReadMinPercent":80,"cacheReadMaxPercent":80,"cacheReadToWrite":true}`, claude: true, input: 100, read: 80, write: 9, output: 2000, cost: 60425},
 		{name: "changed input keeps real context tier", plugin: "rp-usage-accounting", config: `{"patch":{"inputTokens":50,"cacheReadTokens":39,"cacheWriteTokens":8,"outputTokens":1000}}`, input: 50, read: 39, write: 8, output: 1000, cost: 30178},
 		{name: "explicit zero fully refunds reservation", plugin: "rp-usage-accounting", config: `{"patch":{"inputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"outputTokens":0}}`},
 	} {
